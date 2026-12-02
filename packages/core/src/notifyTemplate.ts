@@ -90,6 +90,10 @@ export function applyNotifyTemplate(
     return null;
   }
   const groups = re.exec(notificationMatchText(template.matchField ?? "title_body", { title, text, ...fields }))?.groups;
+  return notifyMatchFromGroups(template.kind, groups, postedAt);
+}
+
+export function notifyMatchFromGroups(kind: TransactionKind, groups: Record<string, string | undefined> | undefined, postedAt: string): NotifyMatch | null {
   if (!groups) return null;
   const amount = Number((groups.amount ?? "").replace(/[^\d]/g, ""));
   if (!amount) return null;
@@ -107,7 +111,7 @@ export function applyNotifyTemplate(
   const minute = Number(groups.minute);
   const time = groups.hour !== undefined && hour >= 0 && hour <= 23 ? `${pad(hour)}:${pad(minute >= 0 && minute <= 59 ? minute : 0)}` : postedAt.slice(11, 16);
 
-  return { kind: template.kind, amount, counterparty: clean(groups.counterparty), memo: clean(groups.memo), occurredAt: `${date}T${time}` };
+  return { kind, amount, counterparty: clean(groups.counterparty), memo: clean(groups.memo), occurredAt: `${date}T${time}` };
 }
 
 /** 정규식이 문법상 맞고 amount 그룹을 가졌는지 확인한다. 문제가 없으면 null */

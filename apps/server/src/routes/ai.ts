@@ -5,22 +5,23 @@ import {
   aiProviderOf,
   aiRequestSchema,
   aiSettingsInputSchema,
-  applyNotifyTemplate,
   notificationMatchText,
   NOTIFY_ANALYSIS_PROMPT,
   notifyAnalysisSchema,
-  validateNotifyPattern,
+  notifyMatchFromGroups,
   type AiConfig,
   type AiProfile,
   type AiSettings,
 } from "@domo/core";
 import { and, eq, ne } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
+import { requestAiProvider } from "../ai-provider-http.ts";
 import type { Config } from "../config.ts";
 import type { Db } from "../db/client.ts";
 import { userAiSettings } from "../db/schema.ts";
 import { HttpError, parse, userIdOf } from "../http.ts";
 import { assertPublicHttps } from "../netguard.ts";
+import { matchNotifyPattern } from "../notify-pattern-worker.ts";
 import { decryptSecret, encryptSecret } from "../secret.ts";
 
 const trimSlash = (url: string) => url.replace(/\/+$/, "");
@@ -42,30 +43,22 @@ function errorMessage(data: unknown): string {
 }
 
 async function send(url: string, headers: Record<string, string>, body: unknown, allowPrivate: boolean): Promise<unknown> {
-  if (!allowPrivate) await assertPublicHttps(url);
-  let res: Response;
+  let response: Awaited<ReturnType<typeof requestAiProvider>>;
   try {
-    res = await fetch(url, {
-      // 다른 주소로 넘기는 응답을 따라가면 위의 주소 검사를 우회할 수 있다.
-      redirect: "manual",
-      method: body === undefined ? "GET" : "POST",
-      headers: { "content-type": "application/json", ...headers },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(120_000),
-    });
+    response = await requestAiProvider(url, headers, body, allowPrivate);
   } catch (err) {
+    if (err instanceof HttpError) throw err;
     throw new HttpError(502, `AI 서비스에 연결하지 못했습니다. 주소를 확인해 주세요. (${(err as Error).message})`);
   }
-  const raw = await res.text();
+  const { status, raw } = response;
   let data: unknown = raw;
   try {
     data = JSON.parse(raw);
   } catch {
     // 글로 온 오류는 그대로 보여준다.
   }
-  if (res.status >= 300 && res.status < 400) throw new HttpError(502, "AI 서비스가 다른 주소로 넘기려 해서 중단했습니다. 주소를 확인해 주세요.");
-  if (!res.ok) {
-    const prefix = res.status === 401 || res.status === 403 ? "API 키나 권한을 확인해 주세요." : `AI 서비스 오류(${res.status}).`;
+  if (status < 200 || status >= 300) {
+    const prefix = status === 401 || status === 403 ? "API 키나 권한을 확인해 주세요." : `AI 서비스 오류(${status}).`;
     throw new HttpError(502, `${prefix} ${errorMessage(data)}`);
   }
   return data;
@@ -124,6 +117,18 @@ function extractJson(text: string): unknown {
 }
 
 export async function aiRoutes(app: FastifyInstance, { db, config }: { db: Db; config: Config }) {
+  const activeRequests = new Set<string>();
+  async function withAiSlot<T>(userId: string, work: () => Promise<T>): Promise<T> {
+    if (activeRequests.has(userId) || activeRequests.size >= 4) {
+      throw new HttpError(429, "AI 요청을 처리 중입니다. 잠시 후 다시 시도해 주세요.");
+    }
+    activeRequests.add(userId);
+    try {
+      return await work();
+    } finally {
+      activeRequests.delete(userId);
+    }
+  }
   /** 사업자별로 저장된 설정 전부. 지금 쓰는 설정은 active 인 행이다. */
   const savedRows = (userId: string) => db.select().from(userAiSettings).where(eq(userAiSettings.userId, userId));
   const profileOf = (row: typeof userAiSettings.$inferSelect): AiProfile => ({ provider: row.provider as AiConfig["provider"], baseUrl: row.baseUrl, model: row.model, hasKey: !!row.keyEnc });
@@ -151,7 +156,7 @@ export async function aiRoutes(app: FastifyInstance, { db, config }: { db: Db; c
   app.put("/api/ai/settings", async (req) => {
     const userId = userIdOf(req);
     const input = parse(aiSettingsInputSchema, req.body);
-    if (!config.aiAllowPrivateHosts) await assertPublicHttps(input.baseUrl.replace("{model}", "model"));
+    if (!config.aiAllowPrivateHosts) await withAiSlot(userId, () => assertPublicHttps(input.baseUrl.replace("{model}", "model")));
     const keyEnc = input.key === undefined ? undefined : input.key === null ? null : encryptSecret(config, input.key);
     const values = { baseUrl: input.baseUrl, model: input.model, active: true, updatedAt: new Date(), ...(keyEnc === undefined ? {} : { keyEnc }) };
     await db.transaction(async (tx) => {
@@ -177,7 +182,7 @@ export async function aiRoutes(app: FastifyInstance, { db, config }: { db: Db; c
     return { ok: true };
   });
 
-  app.post("/api/ai/models", async (req) => {
+  app.post("/api/ai/models", async (req) => withAiSlot(userIdOf(req), async () => {
     const body = parse(aiRequestSchema, req.body);
     const { cfg, key } = await resolve(userIdOf(req), body);
     if (aiFormatOf(cfg.provider) !== "openai") return [];
@@ -186,26 +191,27 @@ export async function aiRoutes(app: FastifyInstance, { db, config }: { db: Db; c
     const data = (await send(`${trimSlash(cfg.baseUrl)}/models`, { authorization: `Bearer ${key}` }, undefined, config.aiAllowPrivateHosts)) as { data?: { id?: string }[]; models?: { name?: string }[] };
     const ids = [...(data?.data ?? []).map((m) => m.id), ...(data?.models ?? []).map((m) => m.name)].map((id) => (id ?? "").replace(/^models\//, "")).filter(Boolean);
     return [...new Set(ids)].sort();
-  });
+  }));
 
   /** 알림 한 건을 분석해 템플릿을 제안하고, 그 알림에 실제로 맞는지 확인해 함께 돌려준다. */
-  app.post("/api/ai/analyze-notification", async (req) => {
+  app.post("/api/ai/analyze-notification", async (req) => withAiSlot(userIdOf(req), async () => {
     const body = parse(aiAnalyzeSchema, req.body);
     const { cfg, key } = await resolve(userIdOf(req), body);
     const started = Date.now();
     const { sample } = body;
+    const matchText = notificationMatchText(sample.matchField, sample);
     const text = await completeText(
       aiConfigSchema.parse(cfg),
       key,
       NOTIFY_ANALYSIS_PROMPT,
-      `앱: ${sample.appLabel}\n매칭 필드: ${sample.matchField}\n매칭할 원문:\n${notificationMatchText(sample.matchField, sample)}`,
+      `앱: ${sample.appLabel}\n매칭 필드: ${sample.matchField}\n매칭할 원문:\n${matchText}`,
       config.aiAllowPrivateHosts,
     );
     const parsed = notifyAnalysisSchema.safeParse(extractJson(text));
     if (!parsed.success) throw new HttpError(502, "AI 응답 형식이 올바르지 않습니다. 다시 시도해 주세요.");
-    const invalid = validateNotifyPattern(parsed.data.pattern);
-    const match = invalid ? null : applyNotifyTemplate({ ...parsed.data, matchField: sample.matchField }, sample.title, sample.text, sample.postedAt, sample);
+    const { groups, invalid } = await matchNotifyPattern(parsed.data.pattern, matchText);
+    const match = notifyMatchFromGroups(parsed.data.kind, groups, sample.postedAt);
     const problem = invalid ? `AI가 만든 정규식을 쓸 수 없습니다. ${invalid}` : match ? null : "AI가 만든 정규식이 이 알림에 맞지 않습니다. 다시 분석하거나 직접 고쳐 주세요.";
     return { suggestion: parsed.data, match, problem, elapsedMs: Date.now() - started };
-  });
+  }));
 }
