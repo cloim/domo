@@ -25,6 +25,10 @@ function required(name: string): string {
 
 export function loadConfig(): Config {
   const agentTestDb = process.env.DOMO_AGENT_TEST_DB === "true";
+  const devLogin = agentTestDb || process.env.DEV_LOGIN === "true";
+  if (devLogin && process.env.NODE_ENV === "production") {
+    throw new Error("운영 모드에서는 개발 로그인을 사용할 수 없습니다.");
+  }
   const databaseUrl = new URL(required("DATABASE_URL"));
   if (agentTestDb) {
     if (!(["localhost", "127.0.0.1"].includes(databaseUrl.hostname) && databaseUrl.port === "5434")) {
@@ -37,7 +41,7 @@ export function loadConfig(): Config {
     databaseUrl: databaseUrl.toString(),
     jwtSecret: required("JWT_SECRET"),
     googleClientId: process.env.GOOGLE_CLIENT_ID || null,
-    devLogin: agentTestDb || process.env.DEV_LOGIN === "true",
+    devLogin,
     publicUrl: agentTestDb ? "http://localhost:4320" : process.env.PUBLIC_URL ?? "http://localhost:4300",
     webDist: agentTestDb ? null : process.env.WEB_DIST ? resolve(process.env.WEB_DIST) : null,
     aiSecretKey: process.env.AI_SECRET_KEY || null,

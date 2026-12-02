@@ -85,6 +85,13 @@
       "when": 1794199235286,
       "tag": "0011_gray_talisman",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1796169459249,
+      "tag": "0012_household_membership_revocations",
+      "breakpoints": true
     }
   ]
 }

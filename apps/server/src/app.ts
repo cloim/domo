@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import fastifyStatic from "@fastify/static";
-import Fastify from "fastify";
+import Fastify, { type FastifyRequest } from "fastify";
 import { jwtVerify } from "jose";
 import type { Config } from "./config.ts";
 import type { Db } from "./db/client.ts";
@@ -15,14 +15,27 @@ import { familyRoutes } from "./routes/family.ts";
 
 const PUBLIC_API = new Set(["/api/health", "/api/auth/config", "/api/auth/google", "/api/auth/dev"]);
 
-export async function buildApp({ db, config }: { db: Db; config: Config }) {
-  const app = Fastify({ logger: process.env.NODE_ENV !== "test" ? { level: "info" } : false });
+function loggedRequest(req: FastifyRequest) {
+  const path = req.url.split("?", 1)[0];
+  const url = path?.startsWith("/api/invites/") ? "/api/invites/[redacted]" : path;
+  return { method: req.method, url, hostname: req.hostname, remoteAddress: req.ip };
+}
 
-  app.setErrorHandler((error, _req, reply) => {
+export async function buildApp({ db, config }: { db: Db; config: Config }) {
+  const app = Fastify({
+    logger: process.env.NODE_ENV !== "test" ? { level: "info", serializers: { req: loggedRequest } } : false,
+  });
+
+  app.setErrorHandler((error, req, reply) => {
     if (error instanceof HttpError) return reply.status(error.status).send({ message: error.message });
     const status = (error as { statusCode?: number }).statusCode;
     if (status && status < 500) return reply.status(status).send({ message: "요청을 처리할 수 없습니다." });
-    app.log.error(error);
+    const route = req.routeOptions.url;
+    if (route === "/api/join" || route?.startsWith("/api/invites")) {
+      req.log.error({ route }, "초대 요청 처리 실패");
+    } else {
+      req.log.error(error);
+    }
     return reply.status(500).send({ message: "서버 오류가 발생했습니다. 잠시 후 다시 시도해 주세요." });
   });
 
@@ -37,6 +50,7 @@ export async function buildApp({ db, config }: { db: Db; config: Config }) {
     }
     if (req.method === "OPTIONS") return reply.status(204).send();
     const path = req.url.split("?")[0]!;
+    if (path === "/join" || path === "/join/") reply.header("referrer-policy", "no-referrer");
     if (!path.startsWith("/api/") || PUBLIC_API.has(path)) return;
     const token = req.headers.authorization?.replace(/^Bearer /, "");
     if (!token) throw new HttpError(401, "로그인이 필요합니다.");

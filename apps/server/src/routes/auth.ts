@@ -15,7 +15,11 @@ export function sessionKey(config: Config) {
 
 /** 터널(Cloudflare)을 거치지 않은 이 PC 내부 요청인지 확인한다. */
 function isLocalRequest(req: FastifyRequest) {
-  return !req.headers["cf-connecting-ip"] && /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(req.headers.host ?? "");
+  const peer = req.socket.remoteAddress;
+  const viaProxy = Object.keys(req.headers).some((name) => name === "forwarded" || name === "via" || name.startsWith("x-forwarded-") || name.startsWith("cf-"));
+  return (peer === "127.0.0.1" || peer === "::1" || peer === "::ffff:127.0.0.1")
+    && !viaProxy
+    && /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(req.headers.host ?? "");
 }
 
 export async function authRoutes(app: FastifyInstance, { db, config }: { db: Db; config: Config }) {

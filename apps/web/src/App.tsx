@@ -1,7 +1,7 @@
 import { App as CapApp } from "@capacitor/app";
 import { useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect, useState } from "react";
-import { Navigate, Route, Routes, useLocation, useNavigate, useSearchParams } from "react-router";
+import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router";
 import { AppShell } from "./components/AppShell.tsx";
 import { session } from "./lib/api.ts";
 import { DomoNotify, notifySupported } from "./lib/notify.ts";
@@ -9,7 +9,7 @@ import { syncNotifyDevice } from "./lib/notifySync.ts";
 import { useMe } from "./lib/queries.ts";
 import { LoginPage } from "./pages/gate/LoginPage.tsx";
 import { OnboardingPage } from "./pages/gate/OnboardingPage.tsx";
-import { pendingInvite } from "./pages/gate/pendingInvite.ts";
+import { inviteCodeInUrl, pendingInvite } from "./pages/gate/pendingInvite.ts";
 import { RecordsPage } from "./pages/records/RecordsPage.tsx";
 import { SettingsPage } from "./pages/settings/SettingsPage.tsx";
 import logoUrl from "./assets/logo.svg";
@@ -58,8 +58,7 @@ export function App() {
 
 /** QR 링크 진입점. 코드를 맡겨두고 로그인 또는 합류 화면으로 보낸다. */
 function JoinLink() {
-  const [params] = useSearchParams();
-  const code = params.get("code");
+  const code = inviteCodeInUrl(useLocation());
   if (code) pendingInvite.save(code);
   return <Navigate to="/onboarding" replace />;
 }

@@ -1,5 +1,9 @@
 const KEY = "domo.pendingInvite";
 
+export function inviteCodeInUrl({ hash, search }: { hash: string; search: string }) {
+  return new URLSearchParams(hash.slice(1)).get("code") ?? new URLSearchParams(search).get("code");
+}
+
 /** 초대 링크로 들어왔지만 아직 로그인 전일 때 코드를 잠시 보관한다. */
 export const pendingInvite = {
   peek(): string | null {

@@ -67,8 +67,8 @@ function InviteCard({ invite, onRevoke }: { invite: Invite; onRevoke: () => void
   const dialog = useDialog();
   const [qr, setQr] = useState<string | null>(null);
   useEffect(() => {
-    void QRCode.toDataURL(invite.url, { margin: 1, width: 360, color: { dark: "#1f1a14", light: "#ffffff" } }).then(setQr);
-  }, [invite.url]);
+    void QRCode.toDataURL(invite.code, { margin: 1, width: 360, color: { dark: "#1f1a14", light: "#ffffff" } }).then(setQr);
+  }, [invite.code]);
   const expires = new Date(invite.expiresAt).toLocaleString("ko-KR", { month: "long", day: "numeric", hour: "2-digit", minute: "2-digit" });
 
   async function share() {

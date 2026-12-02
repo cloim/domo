@@ -101,6 +101,16 @@ export const householdMembers = pgTable(
   (t) => [uniqueIndex("household_members_user_uq").on(t.userId)],
 );
 
+export const householdMembershipRevocations = pgTable(
+  "household_membership_revocations",
+  {
+    householdId: uuid("household_id").notNull().references(() => households.id, { onDelete: "cascade" }),
+    userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.householdId, t.userId] })],
+);
+
 export const invites = pgTable("invites", {
   id: uuid("id").primaryKey().defaultRandom(),
   householdId: uuid("household_id").notNull().references(() => households.id, { onDelete: "cascade" }),

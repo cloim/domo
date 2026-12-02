@@ -8,7 +8,7 @@ import { useDialog } from "../../components/Dialogs.tsx";
 import { api } from "../../lib/api.ts";
 import { signOut } from "../../lib/auth.ts";
 import { keys, type Me } from "../../lib/queries.ts";
-import { pendingInvite } from "./pendingInvite.ts";
+import { inviteCodeInUrl, pendingInvite } from "./pendingInvite.ts";
 
 type Step = "choose" | "owner" | "member";
 
@@ -16,7 +16,7 @@ type Step = "choose" | "owner" | "member";
 export function extractInviteCode(raw: string): string {
   const trimmed = raw.trim();
   try {
-    return new URL(trimmed).searchParams.get("code")?.toUpperCase() ?? "";
+    return inviteCodeInUrl(new URL(trimmed))?.toUpperCase() ?? "";
   } catch {
     return trimmed.toUpperCase().replace(/[^A-Z0-9]/g, "");
   }
@@ -54,7 +54,7 @@ export function OnboardingPage({ me }: { me: Me }) {
     run("초대를 확인하지 못했습니다", async () => {
       const c = extractInviteCode(value);
       if (c.length < 4) throw new Error("초대 코드를 다시 확인해 주세요.");
-      const { householdName } = await api<{ householdName: string }>(`/api/invites/${c}/preview`);
+      const { householdName } = await api<{ householdName: string }>("/api/invites/preview", { method: "POST", body: { code: c } });
       setPreview({ code: c, householdName });
     });
 

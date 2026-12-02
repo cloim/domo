@@ -63,7 +63,8 @@ describe("가계부 API", () => {
 
     // 구성원은 초대를 만들 수 없고, 대표자가 만든 코드로 합류한다.
     const invite = (await owner("POST", "/api/invites")).json();
-    expect(invite.url).toBe(`https://domo.test/join?code=${invite.code}`);
+    expect(invite.url).toBe(`https://domo.test/join#code=${invite.code}`);
+    expect((await member("POST", "/api/invites/preview", { code: invite.code })).json()).toEqual({ householdName: "우리집" });
     expect((await member("GET", `/api/invites/${invite.code}/preview`)).json()).toEqual({ householdName: "우리집" });
     expect((await member("POST", "/api/join", { code: invite.code.toLowerCase() })).statusCode).toBe(200);
     expect((await member("POST", "/api/invites")).statusCode).toBe(403);
@@ -102,6 +103,23 @@ describe("가계부 API", () => {
     // 구성원은 대표자의 기록을 고칠 수 없다.
     expect((await member("DELETE", `/api/transactions/${txId}`)).statusCode).toBe(403);
     expect((await owner("DELETE", `/api/transactions/${txId}`)).statusCode).toBe(200);
+  });
+
+  it("새 초대를 받은 경우에만 이전 구성원의 가계 접근을 복구한다", async () => {
+    const owner = await login("invite-owner@example.com", "대표자");
+    const member = await login("invite-member@example.com", "구성원");
+    const guest = await login("invite-guest@example.com", "새 구성원");
+    expect((await owner("POST", "/api/households", { name: "초대 검증용 가계" })).statusCode).toBe(200);
+    const shared = (await owner("POST", "/api/invites")).json();
+    expect((await member("POST", "/api/join", { code: shared.code })).statusCode).toBe(200);
+    const memberId = (await member("GET", "/api/me")).json().member.id;
+    expect((await owner("DELETE", `/api/members/${memberId}`)).statusCode).toBe(200);
+
+    expect((await member("GET", "/api/household")).statusCode).toBe(403);
+    expect((await member("POST", "/api/join", { code: shared.code })).statusCode).toBe(403);
+    expect((await guest("POST", "/api/join", { code: shared.code })).statusCode).toBe(200);
+    const fresh = (await owner("POST", "/api/invites")).json();
+    expect((await member("POST", "/api/join", { code: fresh.code })).statusCode).toBe(200);
   });
 
   it("쓰인 분류와 수단은 보관하고 안 쓰인 것은 지운다", async () => {
@@ -456,6 +474,13 @@ describe("개발용 로그인", () => {
     expect(res.statusCode).toBe(404);
     const cfg = await app.inject({ method: "GET", url: "/api/auth/config", headers: { host: "domo.example.com" } });
     expect(cfg.json().devLogin).toBe(false);
+  });
+
+  it("개발 로그인 표시를 로컬 소켓에만 제공한다", async () => {
+    const local = await app.inject({ method: "GET", url: "/api/auth/config", remoteAddress: "127.0.0.1" });
+    const remote = await app.inject({ method: "GET", url: "/api/auth/config", remoteAddress: "192.0.2.10" });
+    expect(local.json().devLogin).toBe(true);
+    expect(remote.json().devLogin).toBe(false);
   });
 });
 
