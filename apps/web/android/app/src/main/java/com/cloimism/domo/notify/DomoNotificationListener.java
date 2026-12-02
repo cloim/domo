@@ -28,7 +28,8 @@ import org.json.JSONObject;
  */
 public class DomoNotificationListener extends NotificationListenerService {
     static final String CHANNEL_ID = "domo_register";
-    static final String EXTRA_PREFILL = "domo_prefill";
+    static final String EXTRA_EVENT_KEY = "domo_event_key";
+    static final String EXTRA_DEVICE_ID = "domo_device_id";
 
     /** 시스템과 연결된 상태. 설정의 감시 상태 표시에 쓴다. */
     static volatile boolean connected = false;
@@ -50,7 +51,8 @@ public class DomoNotificationListener extends NotificationListenerService {
         // 묶음 요약 알림은 개별 알림과 내용이 겹친다.
         if ((n.flags & Notification.FLAG_GROUP_SUMMARY) != 0) return;
 
-        NotifyStore store = new NotifyStore(this);
+        NotifyStore store = NotifyStore.active(this);
+        if (store == null) return;
         JSONObject target = store.target(sbn.getPackageName());
         if (target == null || !target.optBoolean("enabled", true)) return;
 
@@ -95,10 +97,10 @@ public class DomoNotificationListener extends NotificationListenerService {
         boolean changed = store.insertNotification(sbn.getPackageName(), title, body, rawText, bigText, sbn.getKey(), eventKey, eventAt, postedAt, matchedId);
         if (changed && matched != null && store.markIfNew(eventKey, postedAt)) {
             postRegistration(store, eventKey, postedAt, matchedTemplate, matched, sbn.getPackageName());
-            if (target.optBoolean("removeOriginal", false)) cancelNotification(sbn.getKey());
+            if (target.optBoolean("removeOriginal", false)) store.whileActive(() -> cancelNotification(sbn.getKey()));
         }
         // PC에서도 볼 수 있게 바로 서버에 올린다. 실패분은 다음 알림 때 함께 보낸다.
-        NotifySync.kick(this);
+        NotifySync.kick(store, () -> {});
     }
 
     private static String text(CharSequence value) {
@@ -129,7 +131,8 @@ public class DomoNotificationListener extends NotificationListenerService {
         int requestCode = eventKey.hashCode() & 0x7fffffff;
         Intent intent = new Intent(this, MainActivity.class)
             .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            .putExtra(EXTRA_PREFILL, prefill.toString());
+            .putExtra(EXTRA_EVENT_KEY, eventKey)
+            .putExtra(EXTRA_DEVICE_ID, store.deviceId());
         PendingIntent pending = PendingIntent.getActivity(this, requestCode, intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 
         String kindLabel = "income".equals(match.kind) ? "수입" : "지출";
@@ -145,8 +148,8 @@ public class DomoNotificationListener extends NotificationListenerService {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_REMINDER);
         try {
-            NotificationManagerCompat.from(this).notify(requestCode, builder.build());
-            NotifySync.checkMonthlyTarget(this, prefill, message -> {
+            store.whileActive(() -> NotificationManagerCompat.from(this).notify(requestCode, builder.build()));
+            NotifySync.checkMonthlyTarget(store, prefill, message -> {
                 if (message == null || message.isEmpty()) return;
                 NotificationManager manager = getSystemService(NotificationManager.class);
                 // 확인 또는 닫기 처리한 알림을 조회 응답으로 다시 띄우지 않는다.
@@ -156,7 +159,7 @@ public class DomoNotificationListener extends NotificationListenerService {
                         builder.setContentText(detail + " | " + message)
                             .setStyle(new NotificationCompat.BigTextStyle().bigText(detail + "\n" + message + "\n눌러서 확인하고 저장하세요."))
                             .setOnlyAlertOnce(true);
-                        NotificationManagerCompat.from(this).notify(requestCode, builder.build());
+                        store.whileActive(() -> NotificationManagerCompat.from(this).notify(requestCode, builder.build()));
                     } catch (SecurityException ignored) {}
                     break;
                 }

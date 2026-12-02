@@ -5,7 +5,7 @@ import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router"
 import { AppShell } from "./components/AppShell.tsx";
 import { session } from "./lib/api.ts";
 import { DomoNotify, notifySupported } from "./lib/notify.ts";
-import { syncNotifyDevice } from "./lib/notifySync.ts";
+import { notifyDeviceId, syncNotifyDevice } from "./lib/notifySync.ts";
 import { useMe } from "./lib/queries.ts";
 import { LoginPage } from "./pages/gate/LoginPage.tsx";
 import { OnboardingPage } from "./pages/gate/OnboardingPage.tsx";
@@ -77,16 +77,20 @@ function SignedIn() {
   }, [navigate]);
   useEffect(() => {
     if (!notifySupported) return;
-    const handle = DomoNotify.addListener("prefill", (prefill) => navigate("/records", { state: { prefill } }));
+    const handle = DomoNotify.addListener("prefill", (prefill) => {
+      if (prefill.deviceId === notifyDeviceId()) navigate("/records", { state: { prefill } });
+    });
     return () => void handle.then((h) => h.remove());
   }, [navigate]);
 
   // 앱을 열거나 돌아올 때 기기 등록, PC에서 바뀐 알림 설정 받기, 밀린 알림 올리기를 한다.
   const qc = useQueryClient();
+  const accountId = me.data?.user.id;
   useEffect(() => {
-    if (!notifySupported) return;
+    if (!notifySupported || !accountId) return;
+    const onBound = () => void qc.invalidateQueries({ queryKey: ["notify"] });
     const run = (uploadApps: boolean) =>
-      syncNotifyDevice({ uploadApps })
+      syncNotifyDevice({ accountId, uploadApps, onBound })
         .then((changed) => {
           if (changed) void qc.invalidateQueries({ queryKey: ["notify"] });
         })
@@ -94,7 +98,7 @@ function SignedIn() {
     void run(true);
     const resume = CapApp.addListener("resume", () => void run(false));
     return () => void resume.then((h) => h.remove());
-  }, [qc]);
+  }, [qc, accountId]);
 
   if (me.isPending) return <Splash />;
   if (me.isError && !me.data) {

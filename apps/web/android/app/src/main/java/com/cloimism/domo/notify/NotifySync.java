@@ -1,6 +1,5 @@
 package com.cloimism.domo.notify;
 
-import android.content.Context;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -23,14 +22,12 @@ final class NotifySync {
     private NotifySync() {}
 
     /** 서버에 저장된 승인월 사용액에 이번 승인금액을 더해 목표 안내를 받는다. */
-    static void checkMonthlyTarget(Context context, JSONObject prefill, java.util.function.Consumer<String> done) {
-        Context app = context.getApplicationContext();
+    static void checkMonthlyTarget(NotifyStore store, JSONObject prefill, java.util.function.Consumer<String> done) {
         EXECUTOR.execute(() -> {
             String message = null;
             try {
-                NotifyStore store = new NotifyStore(app);
                 String methodId = prefill.optString("paymentMethodId", "");
-                if ("expense".equals(prefill.optString("kind")) && !methodId.isEmpty() && !"null".equals(methodId) && !store.apiBase().isEmpty() && !store.token().isEmpty()) {
+                if (store.isActive() && "expense".equals(prefill.optString("kind")) && !methodId.isEmpty() && !"null".equals(methodId)) {
                     JSONObject body = new JSONObject();
                     body.put("amount", prefill.getLong("amount"));
                     body.put("occurredAt", prefill.getString("occurredAt"));
@@ -45,14 +42,9 @@ final class NotifySync {
         });
     }
 
-    static void kick(Context context) {
-        kick(context, () -> {});
-    }
-
-    static void kick(Context context, Runnable done) {
-        Context app = context.getApplicationContext();
+    static void kick(NotifyStore store, Runnable done) {
         EXECUTOR.execute(() -> {
-            try { run(new NotifyStore(app)); }
+            try { run(store); }
             finally { done.run(); }
         });
     }
@@ -60,11 +52,11 @@ final class NotifySync {
     private static void run(NotifyStore store) {
         String base = store.apiBase();
         String token = store.token();
-        if (base == null || base.isEmpty() || token == null || token.isEmpty()) return;
+        if (!store.isActive()) return;
         String devicePath = base + "/api/notify/devices/" + store.deviceId();
         try {
             String after = "";
-            while (true) {
+            while (store.isActive()) {
                 JSONArray items = store.registrations(after, BATCH);
                 if (items.length() == 0) break;
                 JSONObject response = request("POST", devicePath + "/registrations", token, new JSONObject().put("items", items).toString());
@@ -79,7 +71,7 @@ final class NotifySync {
                 after = items.getJSONObject(items.length() - 1).getString("eventKey");
             }
             int serverVersion = -1;
-            while (true) {
+            while (store.isActive()) {
                 JSONArray items = store.pendingUploads(BATCH);
                 if (items.length() == 0) break;
                 JSONObject res = request("POST", devicePath + "/notifications", token, new JSONObject().put("items", items).toString());
@@ -88,7 +80,7 @@ final class NotifySync {
                 serverVersion = res.optInt("configVersion", -1);
                 if (items.length() < BATCH) break;
             }
-            if (serverVersion > store.configVersion()) {
+            if (store.isActive() && serverVersion > store.configVersion()) {
                 JSONObject config = request("GET", devicePath + "/config", token, null);
                 if (config != null) store.applyConfig(config.optJSONArray("targets"), config.optJSONArray("templates"), config.optInt("version"));
             }

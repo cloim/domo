@@ -6,8 +6,11 @@ import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
+import android.util.Base64;
 import androidx.core.app.NotificationManagerCompat;
+import java.nio.charset.StandardCharsets;
 import java.util.Iterator;
+import java.util.UUID;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -18,7 +21,8 @@ import org.json.JSONObject;
  * 서버에는 기기별 사본(configVersion)과 알림 이력이 있어 PC에서 보고 고칠 수 있다(NotifySync).
  */
 public final class NotifyStore {
-    private static final String PREFS = "domo_notify";
+    private static final String ACTIVE_SESSION = "domo_notify_active_session";
+    private static final String KEY_ACCOUNT_ID = "account_id";
     private static final String KEY_TARGETS = "targets";
     private static final String KEY_TEMPLATES = "templates";
     private static final String KEY_RECENT = "recent_matches";
@@ -26,6 +30,7 @@ public final class NotifyStore {
     private static final String KEY_API_BASE = "sync_api_base";
     private static final String KEY_TOKEN = "sync_token";
     private static final String KEY_CONFIG_VERSION = "config_version";
+    private static NotifyStore current;
 
     /** 앱마다 보관하는 최근 알림 수와 기간 */
     static final int KEEP_PER_APP = 200;
@@ -36,12 +41,90 @@ public final class NotifyStore {
     private final SharedPreferences prefs;
     private final Db db;
     private final Context context;
+    private final String accountId;
+    private final String apiBase;
+    private final String token;
+    private final long expiresAt;
 
-    public NotifyStore(Context context) {
+    private NotifyStore(Context context, String accountId, String apiBase, String token, long expiresAt) {
         Context app = context.getApplicationContext();
         this.context = app;
-        prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        db = new Db(app);
+        this.accountId = accountId;
+        this.apiBase = apiBase;
+        this.token = token;
+        this.expiresAt = expiresAt;
+        // 소유 계정을 확인할 수 없는 이전 버전의 환경설정과 DB는 이관하지 않는다.
+        prefs = app.getSharedPreferences("domo_notify_" + accountId, Context.MODE_PRIVATE);
+        db = new Db(app, accountId);
+    }
+
+    static synchronized NotifyStore active(Context context) {
+        if (current != null) {
+            if (current.expiresAt > System.currentTimeMillis() / 1000) return current;
+            deactivate(context);
+            return null;
+        }
+        SharedPreferences saved = context.getSharedPreferences(ACTIVE_SESSION, Context.MODE_PRIVATE);
+        String accountId = saved.getString(KEY_ACCOUNT_ID, "");
+        String apiBase = saved.getString(KEY_API_BASE, "");
+        String token = saved.getString(KEY_TOKEN, "");
+        long expiresAt = sessionExpiry(accountId, token);
+        if (expiresAt <= System.currentTimeMillis() / 1000 || apiBase.isEmpty()) return null;
+        current = new NotifyStore(context, accountId, apiBase, token, expiresAt);
+        return current;
+    }
+
+    static synchronized NotifyStore activate(Context context, String accountId, String apiBase, String token) {
+        long expiresAt = sessionExpiry(accountId, token);
+        if (expiresAt <= System.currentTimeMillis() / 1000 || apiBase.isEmpty()) return null;
+        NotifyStore existing = active(context);
+        if (existing != null && existing.accountId.equals(accountId) && existing.apiBase.equals(apiBase) && existing.token.equals(token)) return existing;
+        if (existing == null || !existing.accountId.equals(accountId) || !existing.apiBase.equals(apiBase)) {
+            NotificationManagerCompat.from(context).cancelAll();
+        }
+        context.getSharedPreferences(ACTIVE_SESSION, Context.MODE_PRIVATE).edit()
+            .putString(KEY_ACCOUNT_ID, accountId)
+            .putString(KEY_API_BASE, apiBase)
+            .putString(KEY_TOKEN, token)
+            .apply();
+        current = new NotifyStore(context, accountId, apiBase, token, expiresAt);
+        return current;
+    }
+
+    static synchronized void deactivate(Context context) {
+        current = null;
+        context.getSharedPreferences(ACTIVE_SESSION, Context.MODE_PRIVATE).edit().clear().commit();
+        NotificationManagerCompat.from(context).cancelAll();
+    }
+
+    static String legacyDeviceId(Context context) {
+        SharedPreferences legacy = context.getSharedPreferences("domo_notify", Context.MODE_PRIVATE);
+        // 이전 세션은 백그라운드 동기화에 더 이상 사용하지 않는다.
+        legacy.edit().remove(KEY_API_BASE).remove(KEY_TOKEN).apply();
+        return legacy.getString(KEY_DEVICE_ID, null);
+    }
+
+    private static long sessionExpiry(String accountId, String token) {
+        try {
+            if (!UUID.fromString(accountId).toString().equals(accountId)) return 0;
+            String[] parts = token.split("\\.", -1);
+            if (parts.length != 3) return 0;
+            JSONObject claims = new JSONObject(new String(Base64.decode(parts[1], Base64.URL_SAFE), StandardCharsets.UTF_8));
+            // 서버는 서명을 검증한다. 기기는 이미 받은 세션을 DB 소유자와 연결하는 데만 클레임을 사용한다.
+            return accountId.equals(claims.optString("sub")) ? claims.optLong("exp") : 0;
+        } catch (IllegalArgumentException | JSONException invalid) {
+            return 0;
+        }
+    }
+
+    boolean isActive() {
+        return active(context) == this;
+    }
+
+    void whileActive(Runnable action) {
+        synchronized (NotifyStore.class) {
+            if (isActive()) action.run();
+        }
     }
 
     // ───── 대상 앱과 템플릿 (JSON 문자열을 그대로 보관) ─────
@@ -85,27 +168,18 @@ public final class NotifyStore {
     public synchronized String deviceId() {
         String id = prefs.getString(KEY_DEVICE_ID, null);
         if (id == null) {
-            id = java.util.UUID.randomUUID().toString();
+            id = UUID.randomUUID().toString();
             prefs.edit().putString(KEY_DEVICE_ID, id).apply();
         }
         return id;
     }
 
-    /** 웹 화면이 로그인 세션과 서버 주소를 넘겨준다. 알림 감시 서비스가 앱 화면 없이 업로드할 때 쓴다. */
-    public void setSync(String apiBase, String token) {
-        prefs.edit().putString(KEY_API_BASE, apiBase).putString(KEY_TOKEN, token).apply();
-    }
-
-    public void clearSync() {
-        prefs.edit().remove(KEY_API_BASE).remove(KEY_TOKEN).apply();
-    }
-
     public String apiBase() {
-        return prefs.getString(KEY_API_BASE, null);
+        return apiBase;
     }
 
     public String token() {
-        return prefs.getString(KEY_TOKEN, null);
+        return token;
     }
 
     public int configVersion() {
@@ -308,18 +382,24 @@ public final class NotifyStore {
         return out;
     }
 
+    JSONObject pendingPrefill(String eventKey) throws JSONException {
+        try (Cursor c = db.getReadableDatabase().query("registrations", new String[] { "prefill" },
+                "status = 'pending' AND event_key = ?", new String[] { eventKey }, null, null, null)) {
+            return c.moveToFirst() ? new JSONObject(c.getString(0)) : null;
+        }
+    }
+
     public void resolveRegistration(String key, String status) {
         if (!"registered".equals(status) && !"excluded".equals(status)) return;
         ContentValues v = new ContentValues();
         v.put("status", status);
         db.getWritableDatabase().update("registrations", v, "event_key = ?", new String[] { key });
-        NotificationManagerCompat.from(context).cancel(key.hashCode() & 0x7fffffff);
+        whileActive(() -> NotificationManagerCompat.from(context).cancel(key.hashCode() & 0x7fffffff));
     }
 
     private static final class Db extends SQLiteOpenHelper {
-        Db(Context context) {
-            // 2: 서버 업로드 여부(synced)
-            super(context, "domo_notify.db", null, 4);
+        Db(Context context, String accountId) {
+            super(context, "domo_notify_" + accountId + ".db", null, 4);
         }
 
         @Override

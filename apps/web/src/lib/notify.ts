@@ -54,25 +54,31 @@ export interface NotifyPrefill {
 }
 
 interface DomoNotifyPlugin {
-  getRegistrations(): Promise<{ items: import("./notifyPending.ts").PendingRegistration[] }>;
-  resolveRegistration(options: { eventKey: string; status: "registered" | "excluded" }): Promise<void>;
+  getRegistrations(options: { deviceId: string | null }): Promise<{ items: import("./notifyPending.ts").PendingRegistration[] }>;
+  resolveRegistration(options: { deviceId: string; eventKey: string; status: "registered" | "excluded" }): Promise<void>;
   getStatus(): Promise<NotifyStatus>;
   openListenerSettings(): Promise<void>;
   requestPostPermission(): Promise<{ postAllowed: boolean }>;
   listApps(): Promise<{ apps: InstalledApp[] }>;
   getAppIcons(options: { packages: string[] }): Promise<{ icons: Record<string, string> }>;
-  getTargets(): Promise<{ targets: NotifyTarget[] }>;
-  setTargets(options: { targets: NotifyTarget[] }): Promise<void>;
-  getTemplates(): Promise<{ templates: NotifyTemplate[] }>;
-  setTemplates(options: { templates: NotifyTemplate[] }): Promise<void>;
-  getNotifications(options: { packageName?: string; limit?: number }): Promise<{ notifications: CapturedNotification[] }>;
-  clearNotifications(options: { packageName: string }): Promise<void>;
-  configureSync(options: { apiBase: string; token: string }): Promise<{ deviceId: string; deviceName: string; configVersion: number }>;
+  getTargets(options: { deviceId: string | null }): Promise<{ targets: NotifyTarget[] }>;
+  setTargets(options: { deviceId: string; targets: NotifyTarget[] }): Promise<void>;
+  getTemplates(options: { deviceId: string | null }): Promise<{ templates: NotifyTemplate[] }>;
+  setTemplates(options: { deviceId: string; templates: NotifyTemplate[] }): Promise<void>;
+  getNotifications(options: { deviceId: string | null; packageName?: string; limit?: number }): Promise<{ notifications: CapturedNotification[] }>;
+  clearNotifications(options: { deviceId: string; packageName: string }): Promise<void>;
+  configureSync(options: { accountId: string; apiBase: string; token: string }): Promise<{
+    deviceId: string;
+    deviceName: string;
+    configVersion: number;
+    legacyDeviceId?: string | null;
+  }>;
   clearSync(): Promise<void>;
-  applyConfig(options: { targets: NotifyTarget[]; templates: NotifyTemplate[]; version: number }): Promise<void>;
-  setConfigVersion(options: { version: number }): Promise<void>;
-  syncNow(): Promise<void>;
-  addListener(event: "prefill", handler: (data: NotifyPrefill) => void): Promise<PluginListenerHandle>;
+  openPendingRegistration(): Promise<void>;
+  applyConfig(options: { deviceId: string; targets: NotifyTarget[]; templates: NotifyTemplate[]; version: number }): Promise<void>;
+  setConfigVersion(options: { deviceId: string; version: number }): Promise<void>;
+  syncNow(options: { deviceId: string | null }): Promise<void>;
+  addListener(event: "prefill", handler: (data: NotifyPrefill & { deviceId: string }) => void): Promise<PluginListenerHandle>;
 }
 
 /** 알림 연동은 안드로이드 앱에서만 쓴다. */

@@ -72,20 +72,22 @@ async function readConfig(src: NotifySource): Promise<NotifyDeviceConfig> {
     const c = await api<NotifyDeviceConfig & { version: number }>(`/api/notify/devices/${src.deviceId}/config`);
     return { targets: c.targets, templates: c.templates };
   }
-  const [{ targets }, { templates }] = await Promise.all([DomoNotify.getTargets(), DomoNotify.getTemplates()]);
+  const { deviceId } = src;
+  const [{ targets }, { templates }] = await Promise.all([DomoNotify.getTargets({ deviceId }), DomoNotify.getTemplates({ deviceId })]);
   return { targets, templates: templates.map((t) => ({ ...t, matchField: t.matchField ?? "title_body" })) };
 }
 
 /** 대상 앱이나 템플릿을 바꾼다. 앱에서는 기기에 쓰고 서버 사본도 올려 버전을 맞춘다. */
 async function writeConfig(src: NotifySource, patch: Partial<NotifyDeviceConfig>) {
   const next = { ...(await readConfig(src)), ...patch };
+  const { deviceId } = src;
+  if (!deviceId) throw new Error("기기 연결 후 다시 시도해 주세요.");
   if (src.kind === "local") {
-    await DomoNotify.setTargets({ targets: next.targets });
-    await DomoNotify.setTemplates({ templates: next.templates });
-    if (!src.deviceId) return;
+    await DomoNotify.setTargets({ deviceId, targets: next.targets });
+    await DomoNotify.setTemplates({ deviceId, templates: next.templates });
   }
-  const { version } = await api<{ version: number }>(`/api/notify/devices/${src.deviceId}/config`, { method: "PUT", body: next });
-  if (src.kind === "local") await DomoNotify.setConfigVersion({ version });
+  const { version } = await api<{ version: number }>(`/api/notify/devices/${deviceId}/config`, { method: "PUT", body: next });
+  if (src.kind === "local") await DomoNotify.setConfigVersion({ deviceId, version });
 }
 
 export const useNotifyStatus = () => useQuery({ queryKey: notifyKeys.status, queryFn: () => DomoNotify.getStatus(), refetchInterval: 30_000, enabled: notifySupported });
@@ -129,7 +131,7 @@ export function useNotifications(src: NotifySource | null, packageName: string =
     refetchInterval: refetch ? 15_000 : false,
     queryFn: async (): Promise<CapturedNotification[]> => {
       const items = src!.kind === "local"
-        ? (await DomoNotify.getNotifications({ ...(packageName ? { packageName } : {}), limit })).notifications
+        ? (await DomoNotify.getNotifications({ deviceId: src!.deviceId, ...(packageName ? { packageName } : {}), limit })).notifications
         : await api<CapturedNotification[]>(`/api/notify/devices/${src!.deviceId}/notifications?limit=${limit}${packageName ? `&packageName=${encodeURIComponent(packageName)}` : ""}`);
       return groupNotificationHistory(items);
     },
@@ -137,7 +139,7 @@ export function useNotifications(src: NotifySource | null, packageName: string =
 }
 
 export async function clearNotifications(src: NotifySource, packageName: string) {
-  if (src.kind === "local") await DomoNotify.clearNotifications({ packageName });
+  if (src.kind === "local" && src.deviceId) await DomoNotify.clearNotifications({ deviceId: src.deviceId, packageName });
   if (src.deviceId) await api(`/api/notify/devices/${src.deviceId}/notifications?packageName=${encodeURIComponent(packageName)}`, { method: "DELETE" }).catch(() => {});
 }
 

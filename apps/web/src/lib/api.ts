@@ -1,4 +1,5 @@
 import { Capacitor } from "@capacitor/core";
+import { DomoNotify, notifySupported } from "./notify.ts";
 
 /** 앱(WebView)은 운영 서버를, 웹은 같은 출처를 호출한다. */
 export const API_BASE = import.meta.env.VITE_API_BASE ?? (Capacitor.isNativePlatform() ? "https://domo.example.com" : "");
@@ -7,8 +8,14 @@ const TOKEN_KEY = "domo.session";
 
 export const session = {
   get: () => localStorage.getItem(TOKEN_KEY),
-  set: (token: string) => localStorage.setItem(TOKEN_KEY, token),
-  clear: () => localStorage.removeItem(TOKEN_KEY),
+  set(token: string) {
+    if (notifySupported && token !== session.get()) void DomoNotify.clearSync().catch(() => {});
+    localStorage.setItem(TOKEN_KEY, token);
+  },
+  clear() {
+    localStorage.removeItem(TOKEN_KEY);
+    return notifySupported ? DomoNotify.clearSync().catch(() => {}) : Promise.resolve();
+  },
 };
 
 export class ApiError extends Error {
@@ -40,7 +47,7 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
   const data = res.headers.get("content-type")?.includes("json") ? await res.json() : null;
   if (!res.ok) {
     if (res.status === 401 && requestSession === session.get()) {
-      session.clear();
+      void session.clear();
       window.dispatchEvent(new Event("domo:signed-out"));
     }
     throw new ApiError(res.status, data?.message ?? "요청을 처리하지 못했습니다.");
