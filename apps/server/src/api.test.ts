@@ -97,8 +97,15 @@ describe("가계부 API", () => {
     ).toBe(400);
 
     // 같은 거래처의 최근 기록으로 분류와 지출수단을 추천한다.
-    expect((await member("GET", `/api/transactions/suggest?counterparty=${encodeURIComponent("이마트")}&kind=expense`)).json()).toEqual({ categoryId: grocery.id, paymentMethodId: card.id });
-    expect((await member("GET", `/api/transactions/suggest?counterparty=${encodeURIComponent("없는곳")}&kind=expense`)).json()).toEqual({ categoryId: null, paymentMethodId: null });
+    const suggest = async (query: Record<string, string>) => (await member("GET", `/api/transactions/suggest?${new URLSearchParams({ kind: "expense", ...query })}`)).json();
+    expect(await suggest({ counterparty: "이마트" })).toEqual({ categoryId: grocery.id, paymentMethodId: card.id, source: "history" });
+    expect(await suggest({ counterparty: "이마트 성수점", amount: "90000" })).toEqual({ categoryId: grocery.id, paymentMethodId: card.id, source: "history" });
+    // 거래처가 처음이어도 지난 내용이나 키워드로 찾는다.
+    expect(await suggest({ counterparty: "처음 가본 곳", memo: "주간 장보기" })).toMatchObject({ categoryId: grocery.id, source: "history" });
+    const delivery = base.categories.find((c: { parentId: string; name: string }) => c.parentId === food.id && c.name === "배달");
+    expect(await suggest({ counterparty: "배달의민족" })).toEqual({ categoryId: delivery.id, paymentMethodId: null, source: "keyword" });
+    expect(await suggest({ counterparty: "없는곳" })).toEqual({ categoryId: null, paymentMethodId: null, source: null });
+    expect((await member("GET", "/api/transactions/suggest?kind=expense")).statusCode).toBe(400);
 
     // 구성원은 대표자의 기록을 고칠 수 없다.
     expect((await member("DELETE", `/api/transactions/${txId}`)).statusCode).toBe(403);

@@ -13,6 +13,7 @@ import {
   isCreditCard,
   nowLocalDateTime,
   monthRange,
+  suggestCategory,
   type CardSettlement,
   type YearMonth,
   type PaymentMethodInput,
@@ -186,16 +187,37 @@ export async function ledgerRoutes(app: FastifyInstance, { db }: { db: Db }) {
     return [...found.values()].sort((a, b) => b.frequency - a.frequency || b.recent.localeCompare(a.recent));
   });
 
+  /** 입력 중인 금액, 거래처, 내용으로 분류를 추천한다. 지난 기록을 먼저 보고 없으면 키워드로 찾는다. */
   app.get("/api/transactions/suggest", async (req) => {
     const me = await requireMember(db, req);
-    const { counterparty, kind } = parse(z.object({ counterparty: z.string().trim().min(1).max(60), kind: z.enum(["expense", "income"]) }), req.query);
-    const [row] = await db
-      .select({ categoryId: transactions.categoryId, paymentMethodId: transactions.paymentMethodId })
-      .from(transactions)
-      .where(and(eq(transactions.householdId, me.householdId), eq(transactions.kind, kind), eq(transactions.counterparty, counterparty)))
-      .orderBy(desc(transactions.occurredAt))
-      .limit(1);
-    return row ?? { categoryId: null, paymentMethodId: null };
+    const input = parse(
+      z.object({
+        kind: z.enum(["expense", "income"]),
+        counterparty: z.string().trim().max(60).optional(),
+        memo: z.string().trim().max(200).optional(),
+        amount: z.coerce.number().int().min(0).max(100_000_000_000).optional(),
+      }).refine((v) => !!v.counterparty || !!v.memo, "거래처나 내용을 입력해 주세요."),
+      req.query,
+    );
+    const [history, cats] = await Promise.all([
+      db
+        .select({
+          kind: transactions.kind,
+          counterparty: transactions.counterparty,
+          memo: transactions.memo,
+          amount: transactions.amount,
+          categoryId: transactions.categoryId,
+          paymentMethodId: transactions.paymentMethodId,
+          occurredAt: transactions.occurredAt,
+        })
+        .from(transactions)
+        .where(and(eq(transactions.householdId, me.householdId), eq(transactions.kind, input.kind)))
+        .orderBy(desc(transactions.occurredAt))
+        .limit(3000),
+      db.select().from(categories).where(eq(categories.householdId, me.householdId)),
+    ]);
+    const found = suggestCategory(input, history, cats.map((c) => ({ ...c, archived: !!c.archivedAt })));
+    return found ?? { categoryId: null, paymentMethodId: null, source: null };
   });
 
   app.post("/api/transactions", async (req) => {

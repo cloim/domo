@@ -89,6 +89,9 @@ export function EntryForm({ data, kind: initialKind, transaction, prefill = null
   const [memo, setMemo] = useState(first.memo);
   const [parentId, setParentId] = useState<string | null>(parentOf(first.categoryId));
   const [categoryId, setCategoryId] = useState<string | null>(first.categoryId);
+  /** 새 기록에서 사용자가 분류를 직접 고르기 전까지는 입력값에 맞춰 분류를 계속 추천한다. */
+  const [autoCategory, setAutoCategory] = useState(!transaction && !first.categoryId);
+  const methodTouched = useRef(false);
   const [occurredAt, setOccurredAt] = useState(first.occurredAt);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [excluding, setExcluding] = useState(false);
@@ -106,32 +109,45 @@ export function EntryForm({ data, kind: initialKind, transaction, prefill = null
     setMemo(v.memo);
     setParentId(parentOf(v.categoryId));
     setCategoryId(v.categoryId);
+    setAutoCategory(!transaction && !v.categoryId);
+    methodTouched.current = false;
     setOccurredAt(v.occurredAt);
     setErrors({});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [transaction?.id, initialKind, prefill]);
 
-  // 알림에서 온 값에 분류가 없으면 같은 거래처의 최근 기록으로 채운다.
+  // 금액, 거래처, 내용이 바뀌면 지난 기록과 키워드로 분류를 다시 추천한다. 알림에서 온 값은 지출수단도 채운다.
+  const amountNumber = Number(amount) || 0;
   useEffect(() => {
-    if (!prefill?.counterparty || prefill.categoryId || transaction) return;
+    if (transaction || !autoCategory) return;
+    const cp = counterparty.trim();
+    const description = memo.trim();
+    if (!cp && !description) return;
     let cancelled = false;
-    api<{ categoryId: string | null; paymentMethodId: string | null }>(
-      `/api/transactions/suggest?counterparty=${encodeURIComponent(prefill.counterparty)}&kind=${prefill.kind}`,
-    )
-      .then((s) => {
-        if (cancelled) return;
-        if (s.categoryId) {
-          setParentId(parentOf(s.categoryId));
-          setCategoryId(s.categoryId);
-        }
-        if (s.paymentMethodId && !prefill.paymentMethodId) setPaymentMethodId(s.paymentMethodId);
-      })
-      .catch(() => {}); // 추천은 없어도 직접 고르면 된다.
+    const timer = setTimeout(() => {
+      const query = new URLSearchParams({ kind });
+      if (cp) query.set("counterparty", cp.slice(0, 60));
+      if (description) query.set("memo", description.slice(0, 200));
+      if (amountNumber > 0) query.set("amount", String(amountNumber));
+      api<{ categoryId: string | null; paymentMethodId: string | null }>(`/api/transactions/suggest?${query}`)
+        .then((s) => {
+          if (cancelled) return;
+          if (s.categoryId && data.categories.some((c) => c.id === s.categoryId && !c.archived)) {
+            setParentId(parentOf(s.categoryId));
+            setCategoryId(s.categoryId);
+          }
+          if (kind === "expense" && prefill && !prefill.paymentMethodId && !methodTouched.current && s.paymentMethodId && activeMethods.some((m) => m.id === s.paymentMethodId && !m.archived)) {
+            setPaymentMethodId(s.paymentMethodId);
+          }
+        })
+        .catch(() => {}); // 추천은 없어도 직접 고르면 된다.
+    }, 250);
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [prefill]);
+  }, [transaction?.id, autoCategory, kind, counterparty, memo, amountNumber]);
 
   const visible = (c: { archived: boolean; id: string }) => !c.archived || c.id === categoryId || c.id === parentId;
   const parents = data.categories.filter((c) => c.kind === kind && !c.parentId && visible(c));
@@ -139,7 +155,6 @@ export function EntryForm({ data, kind: initialKind, transaction, prefill = null
   const method = activeMethods.find((m) => m.id === paymentMethodId);
   // 신용카드만 할부를 받는다. 체크카드와 현금은 일시불로 고정한다.
   const isCard = kind === "expense" && allowsInstallment(method);
-  const amountNumber = Number(amount) || 0;
   const label = KIND_LABEL[kind];
 
   const split = useMemo(
@@ -160,11 +175,13 @@ export function EntryForm({ data, kind: initialKind, transaction, prefill = null
     setKind(next);
     setParentId(null);
     setCategoryId(null);
+    setAutoCategory(!transaction);
     setPaymentMethodId(next === "expense" ? defaultMethod() : null);
     setInstallmentMonths(1);
   }
 
   function pickParent(id: string) {
+    setAutoCategory(false);
     setParentId(id);
     const kids = data.categories.filter((c) => c.parentId === id && !c.archived);
     // 소분류가 하나뿐이면 바로 고른다.
@@ -174,7 +191,7 @@ export function EntryForm({ data, kind: initialKind, transaction, prefill = null
   function onCounterparty(value: string) {
     setCounterparty(value);
     const hit = kindSuggestions.find((s) => s.counterparty === value);
-    if (hit && !categoryId) {
+    if (hit && autoCategory && data.categories.some((c) => c.id === hit.categoryId && !c.archived)) {
       setParentId(parentOf(hit.categoryId));
       setCategoryId(hit.categoryId);
     }
@@ -184,11 +201,10 @@ export function EntryForm({ data, kind: initialKind, transaction, prefill = null
     onCounterparty(value);
     const hit = kindSuggestions.find((s) => s.counterparty === value);
     if (hit) {
-      if (data.categories.some((c) => c.id === hit.categoryId && !c.archived)) {
-        setParentId(parentOf(hit.categoryId));
-        setCategoryId(hit.categoryId);
+      if (kind === "expense" && data.paymentMethods.some((m) => m.id === hit.paymentMethodId && !m.archived)) {
+        methodTouched.current = true;
+        setPaymentMethodId(hit.paymentMethodId);
       }
-      if (kind === "expense" && data.paymentMethods.some((m) => m.id === hit.paymentMethodId && !m.archived)) setPaymentMethodId(hit.paymentMethodId);
       if (!amount && hit.amount) setAmount(String(hit.amount));
     }
     counterpartyRef.current?.focus();
@@ -312,6 +328,7 @@ export function EntryForm({ data, kind: initialKind, transaction, prefill = null
                   value={paymentMethodId ?? ""}
                   aria-invalid={!!errors.paymentMethodId}
                   onChange={(e) => {
+                    methodTouched.current = true;
                     setPaymentMethodId(e.target.value);
                     if (!allowsInstallment(activeMethods.find((m) => m.id === e.target.value))) setInstallmentMonths(1);
                   }}
@@ -407,7 +424,11 @@ export function EntryForm({ data, kind: initialKind, transaction, prefill = null
           </div>
 
           <div className="field">
-            <span className="field-label">분류</span>
+            <span className="field-label">
+              <span>
+                분류 {autoCategory && categoryId && !transaction && <span className="field-optional">(자동 지정)</span>}
+              </span>
+            </span>
             <div className="form-row">
               <SelectControl aria-label="대분류" className={parentId ? "" : "is-placeholder"} value={parentId ?? ""} aria-invalid={!!errors.categoryId && !parentId} onChange={(e) => pickParent(e.target.value)}>
                 <option value="" disabled>
@@ -419,7 +440,7 @@ export function EntryForm({ data, kind: initialKind, transaction, prefill = null
                   </option>
                 ))}
               </SelectControl>
-              <SelectControl aria-label="소분류" className={categoryId ? "" : "is-placeholder"} value={categoryId ?? ""} aria-invalid={!!errors.categoryId && !!parentId} disabled={!parentId} onChange={(e) => setCategoryId(e.target.value)}>
+              <SelectControl aria-label="소분류" className={categoryId ? "" : "is-placeholder"} value={categoryId ?? ""} aria-invalid={!!errors.categoryId && !!parentId} disabled={!parentId} onChange={(e) => { setAutoCategory(false); setCategoryId(e.target.value); }}>
                 <option value="" disabled>
                   소분류
                 </option>
