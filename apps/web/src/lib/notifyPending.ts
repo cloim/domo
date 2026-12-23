@@ -35,7 +35,7 @@ export async function loadPendingRegistrations(): Promise<PendingRegistration[]>
   return [...all.values()].sort((a, b) => b.postedAt - a.postedAt || b.id.localeCompare(a.id));
 }
 export const usePendingRegistrations = () => useQuery({
-  queryKey: pendingKey, queryFn: loadPendingRegistrations, refetchInterval: 15_000,
+  queryKey: pendingKey, queryFn: loadPendingRegistrations, refetchInterval: 30_000,
 });
 export async function finishPendingRegistration(qc: QueryClient, item: PendingRegistration, status: "registered" | "excluded") {
   await qc.cancelQueries({ queryKey: pendingKey });

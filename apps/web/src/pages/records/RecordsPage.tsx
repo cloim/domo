@@ -4,6 +4,7 @@ import {
   expandEntries,
   groupByDay,
   monthRange,
+  parseYearMonth,
   summarizeEntries,
   isCheckCardPayment,
   type LedgerEntry,
@@ -34,7 +35,7 @@ const KINDS: { kind: TransactionKind; label: string }[] = [
 export function RecordsPage() {
   const me = useOutletContext<Me>();
   const [params, setParams] = useSearchParams();
-  const month = (params.get("m") as YearMonth | null) ?? currentYearMonth();
+  const month = parseYearMonth(params.get("m")) ?? currentYearMonth();
   const kind: TransactionKind = params.get("tab") === "income" ? "income" : "expense";
   const range = useMemo(() => monthRange(month), [month]);
 
@@ -230,7 +231,9 @@ export function RecordsPage() {
                   )}
                 </div>
               ) : (
-                groups.map((g) => (
+                groups.map((g) => {
+                  const dayTotal = g.entries.length > 1 && kind === "expense" ? summarizeEntries(g.entries, data) : null;
+                  return (
                   <div key={g.date} className="day">
                     <div className={`day-date${isWeekend(g.date) ? " weekend" : ""}`}>
                       <span className="day-num num">{Number(g.date.slice(8))}</span>
@@ -242,15 +245,16 @@ export function RecordsPage() {
                       ))}
                       {g.entries.length > 1 && (
                         <div className="day-total num">
-                          {kind === "income" ? `${formatWon(g.total)}원` : <>
-                            사용 {formatWon(summarizeEntries(g.entries, data).expense)}원
-                            {" | "}출금 {formatWon(summarizeEntries(g.entries, data).realExpense)}원
+                          {!dayTotal ? `${formatWon(g.total)}원` : <>
+                            사용 {formatWon(dayTotal.expense)}원
+                            {" | "}출금 {formatWon(dayTotal.realExpense)}원
                           </>}
                         </div>
                       )}
                     </div>
                   </div>
-                ))
+                  );
+                })
               )}
             </div>
           </section>

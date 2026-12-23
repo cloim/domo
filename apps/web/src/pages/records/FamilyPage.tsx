@@ -1,8 +1,8 @@
-import { currentYearMonth, type Transaction, type YearMonth } from "@domo/core";
+import { currentYearMonth, parseYearMonth, type Transaction, type YearMonth } from "@domo/core";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Heart, MessageCircle, Trash2 } from "lucide-react";
 import { useState, type FormEvent } from "react";
-import { Link, useOutletContext } from "react-router";
+import { Link, useOutletContext, useSearchParams } from "react-router";
 import { TopBar } from "../../components/AppShell.tsx";
 import { MonthSwitch } from "../../components/MonthSwitch.tsx";
 import { useDialog } from "../../components/Dialogs.tsx";
@@ -14,8 +14,10 @@ import { useHousehold, type HouseholdData, type Me } from "../../lib/queries.ts"
 export function FamilyPage() {
   const me = useOutletContext<Me>();
   const household = useHousehold();
-  const [month, setMonth] = useState<YearMonth>(currentYearMonth());
-  const feed = useFamily(month);
+  const [params, setParams] = useSearchParams();
+  const month = parseYearMonth(params.get("m")) ?? currentYearMonth();
+  const setMonth = (m: YearMonth) => setParams({ m }, { replace: true });
+  const feed = useFamily(month, 30_000);
   return <><TopBar title="가족 소식" me={me} /><div className="content"><div className="page family-page">
     <div className="family-month"><MonthSwitch value={month} onChange={setMonth} /></div>
     {feed.isPending || household.isPending ? <div className="skeleton" style={{ height: 240 }} /> : !feed.data || !household.data ? <div className="empty" role="alert"><strong>소식을 불러오지 못했어요</strong><button className="btn" onClick={() => { void feed.refetch(); void household.refetch(); }}>다시 시도</button></div> : <>

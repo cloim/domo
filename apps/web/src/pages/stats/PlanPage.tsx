@@ -1,4 +1,4 @@
-import { budgetProgress, currentYearMonth, forecastMonth, nowLocalDateTime, type YearMonth } from "@domo/core";
+import { budgetProgress, currentYearMonth, forecastMonth, monthRange, nowLocalDateTime, parseYearMonth, shiftMonth, type YearMonth } from "@domo/core";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState, type FormEvent } from "react";
 import { Link, useOutletContext, useSearchParams } from "react-router";
@@ -7,17 +7,19 @@ import { MonthSwitch } from "../../components/MonthSwitch.tsx";
 import { useDialog } from "../../components/Dialogs.tsx";
 import SelectControl from "../../components/SelectControl/SelectControl.tsx";
 import { api } from "../../lib/api.ts";
-import { useAllTransactions, useBudgets, useRecurring } from "../../lib/family.ts";
+import { checkBudgets, useBudgets, useRecurring } from "../../lib/family.ts";
 import { formatWon } from "../../lib/format.ts";
-import { useHousehold, type Me } from "../../lib/queries.ts";
+import { useHousehold, useTransactions, type Me } from "../../lib/queries.ts";
 
 export function PlanPage() {
   const me = useOutletContext<Me>();
   const household = useHousehold();
-  const txs = useAllTransactions();
   const recurring = useRecurring();
   const [params, setParams] = useSearchParams();
-  const month = /^20\d{2}-(0[1-9]|1[0-2])$/.test(params.get("m") ?? "") ? params.get("m") as YearMonth : currentYearMonth();
+  const month = parseYearMonth(params.get("m")) ?? currentYearMonth();
+  // 카드 사용 기간은 결제월의 전전월까지만 거슬러 올라간다.
+  const range = useMemo(() => ({ start: monthRange(shiftMonth(month, -2)).start, end: monthRange(month).end }), [month]);
+  const txs = useTransactions(range);
   const setMonth = (m: YearMonth) => setParams({ m }, { replace: true });
   const budgets = useBudgets(month);
   const [categoryId, setCategoryId] = useState("");
@@ -25,7 +27,7 @@ export function PlanPage() {
   const [day, setDay] = useState<string | null>(null);
   const qc = useQueryClient();
   const dialog = useDialog();
-  const save = useMutation({ networkMode: "always", mutationFn: (input: { month: YearMonth; categoryId: string; amount: number }) => api("/api/budgets", { method: "PUT", body: input }), onSuccess: () => { void qc.invalidateQueries({ queryKey: ["budgets"] }); void api("/api/budgets/check", { method: "POST" }).then(() => qc.invalidateQueries({ queryKey: ["family"] })).catch(() => {}); } });
+  const save = useMutation({ networkMode: "always", mutationFn: (input: { month: YearMonth; categoryId: string; amount: number }) => api("/api/budgets", { method: "PUT", body: input }), onSuccess: () => { void qc.invalidateQueries({ queryKey: ["budgets"] }); void checkBudgets(qc).catch(() => {}); } });
   const data = household.data;
   const forecast = useMemo(() => data && txs.data && recurring.data ? forecastMonth(txs.data, recurring.data, data.categories, data.paymentMethods, month, nowLocalDateTime().slice(0, 10)) : null, [data, txs.data, recurring.data, month]);
   const progress = useMemo(() => data && txs.data ? budgetProgress(budgets.data ?? [], txs.data, data.categories, data.paymentMethods, month) : [], [data, txs.data, budgets.data, month]);

@@ -150,8 +150,8 @@ export function OnboardingPage({ me }: { me: Me }) {
               </>
             ) : (
               <>
-                <h1>초대 QR을 스캔해 주세요</h1>
-                <p>대표자의 도모 설정 화면 중 구성원 초대에서 QR을 보여달라고 해 주세요.</p>
+                <h1>{native ? "초대 QR을 스캔해 주세요" : "초대 코드를 입력해 주세요"}</h1>
+                <p>대표자의 도모 설정 화면 중 구성원 초대에서 볼 수 있어요.</p>
                 <div className="gate-stack">
                   {native ? (
                     <button type="button" className="btn btn-primary btn-block" disabled={busy} onClick={() => void scan()}>
@@ -159,10 +159,10 @@ export function OnboardingPage({ me }: { me: Me }) {
                     </button>
                   ) : (
                     <p style={{ display: "flex", gap: 8, margin: 0, fontSize: 14 }}>
-                      <QrCode size={18} aria-hidden="true" style={{ flex: "none" }} /> 휴대폰 카메라로 QR을 비추면 초대 링크가 열립니다. 코드를 직접 입력해도 돼요.
+                      <QrCode size={18} aria-hidden="true" style={{ flex: "none" }} /> QR 스캔은 안드로이드 도모 앱에서 할 수 있어요. 여기서는 QR 옆에 적힌 초대 코드를 입력하거나, 공유받은 초대 링크를 열어 주세요.
                     </p>
                   )}
-                  <div className="divider">또는 초대 코드 입력</div>
+                  {native && <div className="divider">또는 초대 코드 입력</div>}
                   <form
                     className="inline-form"
                     onSubmit={(e) => {

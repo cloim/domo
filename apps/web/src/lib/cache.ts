@@ -3,7 +3,7 @@ import { session } from "./api.ts";
 
 const CACHE = "domo.query-cache.v1";
 const MAX_AGE = 24 * 60 * 60 * 1000;
-const allowed = new Set(["me", "household", "transactions", "suggestions", "budgets", "recurring", "search"]);
+const allowed = new Set(["me", "household", "transactions", "suggestions", "budgets", "recurring"]);
 function removeCache() { try { localStorage.removeItem(CACHE); } catch { /* 저장소 접근 제한 시 메모리 캐시를 사용한다. */ } }
 
 async function ownerOf(value: string) {
@@ -21,7 +21,9 @@ export async function installCache(client: QueryClient) {
   } catch { removeCache(); }
   let sessionValue = session.get();
   let timer: ReturnType<typeof setTimeout>;
-  const unsubscribe = client.getQueryCache().subscribe(() => {
+  const unsubscribe = client.getQueryCache().subscribe((event) => {
+    // 보관할 조회의 내용이 바뀐 때만 저장한다. 주기 조회나 화면 이동마다 전체를 다시 쓰지 않는다.
+    if (event.type !== "updated" || event.action.type !== "success" || !allowed.has(String(event.query.queryKey[0]))) return;
     clearTimeout(timer);
     timer = setTimeout(() => void (async () => {
       const value = session.get();
@@ -35,7 +37,7 @@ export async function installCache(client: QueryClient) {
         for (const q of state.queries) q.state = { ...q.state, status: "success", error: null, fetchStatus: "idle", fetchFailureCount: 0, fetchFailureReason: null };
         localStorage.setItem(CACHE, JSON.stringify({ owner, at: Date.now(), state }));
       } catch { /* 기기 저장 공간이 부족해도 온라인 사용을 유지한다. */ }
-    })(), 300);
+    })(), 500);
   });
   const signedOut = () => {
     clearTimeout(timer);

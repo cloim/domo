@@ -1,5 +1,6 @@
 import {
   allowsInstallment,
+  generateId,
   MAX_INSTALLMENT_MONTHS,
   nowLocalDateTime,
   splitInstallment,
@@ -9,7 +10,7 @@ import {
   type TransactionKind,
 } from "@domo/core";
 import { Loader2, Lock, Repeat, Trash2 } from "lucide-react";
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import { useDialog } from "../../components/Dialogs.tsx";
 import SelectControl from "../../components/SelectControl/index.ts";
 import { Sheet } from "../../components/Sheet.tsx";
@@ -18,6 +19,8 @@ import { useNumericInputMode } from "../../lib/useMedia.ts";
 import { api } from "../../lib/api.ts";
 import { useDeleteTransaction, useSaveTransaction, type HouseholdData } from "../../lib/queries.ts";
 
+/** 추천은 자주 쓴 순서다. 더 찾으려면 이름을 입력하므로 앞쪽만 그린다. */
+const MAX_SUGGESTIONS = 30;
 const LAST_METHOD_KEY = "domo.lastPaymentMethod";
 const KIND_LABEL = { expense: "지출", income: "수입" } as const;
 
@@ -41,6 +44,8 @@ export interface EntryFormProps {
   suggestions: Suggestion[];
   onDone: (saved: Transaction | null) => void | Promise<void>;
   onExclude?: () => Promise<void>;
+  /** 저장하지 않은 입력이 있는지 알린다. */
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 function readLastMethod() {
@@ -51,7 +56,7 @@ function readLastMethod() {
   }
 }
 
-export function EntryForm({ data, kind: initialKind, transaction, prefill = null, canEdit, suggestions, onDone, onExclude }: EntryFormProps) {
+export function EntryForm({ data, kind: initialKind, transaction, prefill = null, canEdit, suggestions, onDone, onExclude, onDirtyChange }: EntryFormProps) {
   const dialog = useDialog();
   const save = useSaveTransaction();
   const remove = useDeleteTransaction();
@@ -97,10 +102,14 @@ export function EntryForm({ data, kind: initialKind, transaction, prefill = null
   const [excluding, setExcluding] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const isSaving = submitting || save.isPending;
+  /** 새 기록의 번호. 저장이 확인될 때까지 유지해 다시 눌러도 하나만 저장한다. */
+  const clientId = useRef(generateId());
+  const baseline = useRef(first);
 
-  // 다른 기록을 고르거나 새 기록, 알림 값으로 바뀌면 폼을 다시 채운다.
-  useEffect(() => {
+  function fill() {
     const v = initial();
+    baseline.current = v;
+    clientId.current = generateId();
     setKind(v.kind);
     setAmount(v.amount);
     setPaymentMethodId(v.paymentMethodId);
@@ -113,8 +122,19 @@ export function EntryForm({ data, kind: initialKind, transaction, prefill = null
     methodTouched.current = false;
     setOccurredAt(v.occurredAt);
     setErrors({});
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [transaction?.id, initialKind, prefill]);
+  }
+
+  // 다른 기록을 고르거나 새 기록, 알림 값으로 바뀌면 폼을 다시 채운다.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(fill, [transaction?.id, initialKind, prefill]);
+
+  // 자동으로 채운 분류와 지출수단은 직접 입력한 내용으로 보지 않는다.
+  const dirty = canEdit && (
+    amount !== baseline.current.amount || counterparty !== baseline.current.counterparty || memo !== baseline.current.memo ||
+    occurredAt !== baseline.current.occurredAt || installmentMonths !== baseline.current.installmentMonths ||
+    (methodTouched.current && paymentMethodId !== baseline.current.paymentMethodId) || (!autoCategory && categoryId !== baseline.current.categoryId)
+  );
+  useEffect(() => onDirtyChange?.(dirty), [dirty, onDirtyChange]);
 
   // 금액, 거래처, 내용이 바뀌면 지난 기록과 키워드로 분류를 다시 추천한다. 알림에서 온 값은 지출수단도 채운다.
   const amountNumber = Number(amount) || 0;
@@ -162,7 +182,7 @@ export function EntryForm({ data, kind: initialKind, transaction, prefill = null
     [isCard, installmentMonths, amountNumber],
   );
   const kindSuggestions = suggestions.filter((s) => s.kind ? s.kind === kind : (kind === "expense" ? s.paymentMethodId : !s.paymentMethodId));
-  const matchingSuggestions = kindSuggestions.filter((s) => s.counterparty.toLocaleLowerCase().includes(counterparty.trim().toLocaleLowerCase()));
+  const matchingSuggestions = kindSuggestions.filter((s) => s.counterparty.toLocaleLowerCase().includes(counterparty.trim().toLocaleLowerCase())).slice(0, MAX_SUGGESTIONS);
   const showSuggestions = suggestionsOpen && matchingSuggestions.length > 0;
 
   useEffect(() => {
@@ -237,8 +257,12 @@ export function EntryForm({ data, kind: initialKind, transaction, prefill = null
     }
     setSubmitting(true);
     try {
-      const saved = await save.mutateAsync({ id: transaction?.id, input: parsed.data, pendingId: prefill?.pendingId });
-      if (parsed.data.paymentMethodId) localStorage.setItem(LAST_METHOD_KEY, parsed.data.paymentMethodId);
+      const saved = await save.mutateAsync({ id: transaction?.id, input: parsed.data, pendingId: prefill?.pendingId, clientId: clientId.current });
+      if (parsed.data.paymentMethodId) {
+        try { localStorage.setItem(LAST_METHOD_KEY, parsed.data.paymentMethodId); } catch { /* 저장소를 못 쓰면 다음 기본값만 달라진다. */ }
+      }
+      // 넓은 화면의 입력 칸은 계속 열려 있으므로 다음 기록을 받을 수 있게 비운다.
+      if (!transaction && !prefill) fill();
       await onDone(saved);
     } catch (err) {
       await dialog.alert("저장하지 못했습니다", (err as Error).message);
@@ -511,6 +535,24 @@ export function EntryForm({ data, kind: initialKind, transaction, prefill = null
 }
 
 /** 입출기록과 검색에서 같은 거래 상세/편집 폼을 시트로 연다. */
-export function EntrySheet({ open, title, onClose, ...formProps }: EntryFormProps & { open: boolean; title: string; onClose: () => void }) {
-  return <Sheet open={open} title={title} onClose={onClose}><EntryForm {...formProps} /></Sheet>;
+export function EntrySheet({ open, title, onClose, ...formProps }: Omit<EntryFormProps, "onDirtyChange"> & { open: boolean; title: string; onClose: () => void }) {
+  const dialog = useDialog();
+  const dirty = useRef(false);
+  const onDirtyChange = useCallback((value: boolean) => { dirty.current = value; }, []);
+  const asking = useRef(false);
+
+  /** 바깥을 잘못 누르거나 뒤로 가도 입력하던 내용이 바로 사라지지 않게 한다. */
+  const close = useCallback(async () => {
+    if (asking.current) return;
+    if (dirty.current) {
+      asking.current = true;
+      const discard = await dialog.confirm({ title: "작성 중인 내용이 있어요", message: "닫으면 저장하지 않은 내용이 사라집니다.", confirmLabel: "저장하지 않고 닫기", cancelLabel: "계속 작성", danger: true });
+      asking.current = false;
+      if (!discard) return;
+    }
+    dirty.current = false;
+    onClose();
+  }, [dialog, onClose]);
+
+  return <Sheet open={open} title={title} onClose={() => void close()}><EntryForm {...formProps} onDirtyChange={onDirtyChange} /></Sheet>;
 }

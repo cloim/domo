@@ -1,12 +1,12 @@
 import { CalendarDays, ChartPie, ChevronRight, ClipboardCheck, LogOut, MessageCircle, NotebookPen, Settings } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Link, NavLink, Outlet, useNavigate } from "react-router";
+import { Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router";
 import { signOut } from "../lib/auth.ts";
 import { useHousehold, type Me } from "../lib/queries.ts";
 import { NotifyStatus } from "./NotifyStatus.tsx";
 import logoUrl from "../assets/logo.svg";
-import { api } from "../lib/api.ts";
-import { useFamily } from "../lib/family.ts";
+import { checkBudgets, useFamily } from "../lib/family.ts";
+import { ErrorBoundary } from "./ErrorBoundary.tsx";
 import { useQueryClient } from "@tanstack/react-query";
 import { WidgetSync } from "./WidgetSync.tsx";
 import { widgetSupported } from "../lib/widget.ts";
@@ -21,20 +21,23 @@ const NAV = [
   { to: "/settings", label: "설정", icon: Settings },
 ];
 
+const BACKGROUND_INTERVAL = 5 * 60_000;
+
 export function AppShell({ me }: { me: Me }) {
   const [offline, setOffline] = useState(!navigator.onLine);
   const qc = useQueryClient();
-  const feed = useFamily(currentYearMonth());
+  const { pathname } = useLocation();
+  // 메뉴의 예산 알림 수를 위한 조회. 가족 소식 화면을 보는 동안에는 그 화면이 더 자주 받는다.
+  const feed = useFamily(currentYearMonth(), BACKGROUND_INTERVAL);
   useEffect(() => {
     const status = () => setOffline(!navigator.onLine);
     window.addEventListener("online", status); window.addEventListener("offline", status);
     return () => { window.removeEventListener("online", status); window.removeEventListener("offline", status); };
   }, []);
   useEffect(() => {
-    let active = true;
-    const check = () => { if (navigator.onLine) void api("/api/budgets/check", { method: "POST" }).then(() => { if (active) void qc.invalidateQueries({ queryKey: ["family"] }); }).catch(() => {}); };
-    check(); const interval = setInterval(check, 60_000);
-    return () => { active = false; clearInterval(interval); };
+    const check = () => { if (navigator.onLine && document.visibilityState === "visible") void checkBudgets(qc).catch(() => {}); };
+    check(); const interval = setInterval(check, BACKGROUND_INTERVAL);
+    return () => clearInterval(interval);
   }, [qc]);
   return (
     <div className="shell">
@@ -56,7 +59,11 @@ export function AppShell({ me }: { me: Me }) {
       </aside>
       <div className="main">
         {offline && <div className="offline-status" role="status">오프라인 | 마지막으로 불러온 내역을 보고 있어요. 저장하려면 인터넷에 연결해 주세요.</div>}
-        <Outlet context={me} />
+        <ErrorBoundary resetKey={pathname}>
+          <Suspense fallback={<div className="content" aria-busy="true"><div className="page"><span className="skeleton" style={{ display: "block", height: 240 }} aria-label="화면 불러오는 중" /></div></div>}>
+            <Outlet context={me} />
+          </Suspense>
+        </ErrorBoundary>
         <nav className="bottom-nav" aria-label="주요 메뉴">
           {NAV.map(({ to, label, icon: Icon }) => (
             <NavLink key={to} to={to}>

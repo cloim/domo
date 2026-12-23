@@ -68,9 +68,13 @@ export function NotifySection() {
   async function removeTarget(t: NotifyTarget) {
     const ok = await dialog.confirm({ title: "대상 앱 삭제", message: `${t.label}의 알림을 더 이상 보지 않을까요?\n이 앱의 템플릿은 남지만 동작하지 않습니다.`, confirmLabel: "삭제", danger: true });
     if (!ok) return;
-    await saveTargets.mutateAsync(list.filter((x) => x.packageName !== t.packageName));
-    await clearNotifications(source!, t.packageName);
-    select(null);
+    try {
+      await saveTargets.mutateAsync(list.filter((x) => x.packageName !== t.packageName));
+      await clearNotifications(source!, t.packageName);
+      select(null);
+    } catch (err) {
+      await dialog.alert("삭제하지 못했습니다", (err as Error).message);
+    }
   }
 
   const health = status.data ? notifyHealth(status.data) : null;

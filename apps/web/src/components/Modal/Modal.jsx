@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
+import { useBackClose } from '../../lib/backStack.ts';
 import { isTopModal, popModal, pushModal } from './modalStack.js';
 import { RESIZE_HANDLES, useModalGeometry } from './useModalGeometry.js';
 
@@ -39,6 +40,9 @@ export function Modal({
     minWidth,
     minHeight,
   });
+
+  // 안드로이드 뒤로 가기. ESC로 닫을 수 없는 모달은 뒤로 가기도 무시한다.
+  useBackClose(isOpen, closeOnEscape ? onClose : () => {});
 
   // 스택 등록과 해제. 등록 시점에 받은 z-index로 중첩 순서를 유지한다.
   useEffect(() => {

@@ -1,7 +1,8 @@
-import { addMonths, generateId, monthRange, shiftMonth, type YearMonth, type Category, type DateRange, type MemberRole, type PaymentMethod, type Transaction, type TransactionInput } from "@domo/core";
+import { addMonths, monthRange, shiftMonth, type YearMonth, type Category, type DateRange, type MemberRole, type PaymentMethod, type Transaction, type TransactionInput } from "@domo/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { api, session } from "./api.ts";
+import { checkBudgets } from "./family.ts";
 
 export interface Me {
   user: { id: string; email: string; name: string; avatarUrl: string | null };
@@ -69,15 +70,16 @@ export function useSaveTransaction() {
   return useMutation({
     mutationKey: ["ledger-write"],
     networkMode: "always",
-    mutationFn: ({ id, input, pendingId }: { id?: string; input: TransactionInput; pendingId?: string }) =>
-      api<Transaction>(id ? `/api/transactions/${id}` : "/api/transactions", { method: id ? "PATCH" : "POST", body: { ...input, ...(pendingId ? { pendingId } : {}) } }),
-    onMutate: async ({ id, input }) => {
+    // clientId 는 새 기록의 번호다. 응답을 못 받아 다시 저장해도 같은 기록이 두 번 생기지 않는다.
+    mutationFn: ({ id, input, pendingId, clientId }: { id?: string; input: TransactionInput; pendingId?: string; clientId: string }) =>
+      api<Transaction>(id ? `/api/transactions/${id}` : "/api/transactions", { method: id ? "PATCH" : "POST", body: id ? input : { ...input, clientId, ...(pendingId ? { pendingId } : {}) } }),
+    onMutate: async ({ id, input, clientId }) => {
       const identity = session.get();
       await qc.cancelQueries({ queryKey: ["transactions"] });
       if (identity !== session.get()) throw new Error("계정이 변경되었습니다. 다시 시도해 주세요.");
       const snapshots = qc.getQueriesData<Transaction[]>({ queryKey: ["transactions"] });
       const previous = snapshots.flatMap(([, rows]) => rows ?? []).find((t) => t.id === id);
-      const optimistic: Transaction = { ...input, id: id ?? generateId(), memberId: previous?.memberId ?? qc.getQueryData<HouseholdData>(keys.household)?.me.memberId ?? "", recurringId: previous?.recurringId, settlementMethodId: previous?.settlementMethodId };
+      const optimistic: Transaction = { ...input, id: id ?? clientId, memberId: previous?.memberId ?? qc.getQueryData<HouseholdData>(keys.household)?.me.memberId ?? "", recurringId: previous?.recurringId, settlementMethodId: previous?.settlementMethodId };
       for (const [key, rows] of snapshots) {
         if (!rows) continue;
         qc.setQueryData(key, [...rows.filter((t) => t.id !== optimistic.id), ...(overlaps(optimistic, key) ? [optimistic] : [])]);
@@ -95,7 +97,7 @@ export function useSaveTransaction() {
       for (const [key, rows] of qc.getQueriesData<Transaction[]>({ queryKey: ["transactions"] })) {
         if (rows) qc.setQueryData(key, [...rows.filter((t) => t.id !== saved.id && t.id !== ctx?.optimistic.id), ...(overlaps(saved, key) ? [saved] : [])]);
       }
-      void api("/api/budgets/check", { method: "POST" }).then(() => qc.invalidateQueries({ queryKey: ["family"] })).catch(() => {});
+      void checkBudgets(qc).catch(() => {});
     },
     onSettled: (_data, _err, _vars, ctx) => {
       if (!ctx || ctx.identity !== session.get()) return;

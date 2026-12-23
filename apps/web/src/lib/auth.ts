@@ -32,6 +32,12 @@ export async function signOut() {
   window.dispatchEvent(new Event("domo:signed-out"));
 }
 
+/** 이 계정으로 로그인한 모든 기기를 끊고, 이 기기도 로그아웃한다. */
+export async function signOutEverywhere() {
+  await api("/api/auth/logout-all", { method: "POST" });
+  await signOut();
+}
+
 interface GoogleIdApi {
   initialize(options: { client_id: string; callback: (res: { credential: string }) => void; ux_mode?: string }): void;
   renderButton(el: HTMLElement, options: Record<string, unknown>): void;

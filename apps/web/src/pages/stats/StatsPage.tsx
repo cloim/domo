@@ -4,6 +4,7 @@ import {
   expandEntries,
   monthRange,
   nowLocalDateTime,
+  parseYearMonth,
   shiftMonth,
   type CategoryStat,
   type DateRange,
@@ -17,7 +18,7 @@ import type { ChartOptions, TooltipItem } from "chart.js";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Bar, Doughnut } from "react-chartjs-2";
-import { useOutletContext } from "react-router";
+import { useOutletContext, useSearchParams } from "react-router";
 import { TopBar } from "../../components/AppShell.tsx";
 import { MonthSwitch } from "../../components/MonthSwitch.tsx";
 import { InkCalendar } from "../../components/InkCalendar.tsx";
@@ -36,7 +37,10 @@ export function StatsPage() {
   const [kind, setKind] = useState<TransactionKind>("expense");
   const [basis, setBasis] = useState<ExpenseBasis>("usage");
   const [mode, setMode] = useState<Mode>("month");
-  const [month, setMonth] = useState<YearMonth>(currentYearMonth());
+  // 달력에서 그날 기록을 보고 돌아와도 보던 달이 남도록 주소에 둔다.
+  const [params, setParams] = useSearchParams();
+  const month = parseYearMonth(params.get("m")) ?? currentYearMonth();
+  const setMonth = (m: YearMonth) => setParams({ m }, { replace: true });
   const [custom, setCustom] = useState<DateRange>(() => ({ start: monthRange(shiftMonth(currentYearMonth(), -2)).start, end: monthRange(currentYearMonth()).end }));
   const range = useMemo(() => (mode === "month" ? monthRange(month) : custom), [mode, month, custom]);
 

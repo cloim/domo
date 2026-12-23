@@ -1,20 +1,22 @@
 import { App as CapApp } from "@capacitor/app";
+import { Capacitor } from "@capacitor/core";
 import { useQueryClient } from "@tanstack/react-query";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, useEffect, useState } from "react";
 import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router";
 import { AppShell } from "./components/AppShell.tsx";
 import { session } from "./lib/api.ts";
 import { DomoNotify, notifySupported } from "./lib/notify.ts";
 import { notifyDeviceId, syncNotifyDevice } from "./lib/notifySync.ts";
 import { useMe } from "./lib/queries.ts";
+import { closeTopOverlay } from "./lib/backStack.ts";
 import { LoginPage } from "./pages/gate/LoginPage.tsx";
 import { OnboardingPage } from "./pages/gate/OnboardingPage.tsx";
 import { inviteCodeInUrl, pendingInvite } from "./pages/gate/pendingInvite.ts";
 import { RecordsPage } from "./pages/records/RecordsPage.tsx";
-import { SettingsPage } from "./pages/settings/SettingsPage.tsx";
 import logoUrl from "./assets/logo.svg";
 
-// 차트 라이브러리는 통계 화면에서만 쓰므로 따로 불러온다.
+// 첫 화면(입출기록)에 필요 없는 화면은 열 때 불러온다.
+const SettingsPage = lazy(() => import("./pages/settings/SettingsPage.tsx").then((m) => ({ default: m.SettingsPage })));
 const StatsPage = lazy(() => import("./pages/stats/StatsPage.tsx").then((m) => ({ default: m.StatsPage })));
 const PlanPage = lazy(() => import("./pages/stats/PlanPage.tsx").then((m) => ({ default: m.PlanPage })));
 const SearchPage = lazy(() => import("./pages/records/SearchPage.tsx").then((m) => ({ default: m.SearchPage })));
@@ -32,6 +34,17 @@ export function App() {
     window.addEventListener("domo:signed-out", onOut);
     window.addEventListener("domo:session-changed", onAccount);
     return () => { window.removeEventListener("domo:signed-out", onOut); window.removeEventListener("domo:session-changed", onAccount); };
+  }, []);
+
+  // 안드로이드 뒤로 가기: 열린 시트와 모달을 먼저 닫고, 첫 화면에서는 앱을 내린다.
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    const handle = CapApp.addListener("backButton", ({ canGoBack }) => {
+      if (closeTopOverlay()) return;
+      if (canGoBack) window.history.back();
+      else void CapApp.minimizeApp();
+    });
+    return () => void handle.then((h) => h.remove());
   }, []);
 
   return (
@@ -123,11 +136,11 @@ function SignedIn() {
     <Routes>
       <Route element={<AppShell me={me.data} />}>
         <Route path="/records" element={<RecordsPage />} />
-        <Route path="/card-reconciliation" element={<Suspense fallback={null}><CardReconciliationPage /></Suspense>} />
-        <Route path="/stats" element={<Suspense fallback={null}><StatsPage /></Suspense>} />
-        <Route path="/plan" element={<Suspense fallback={null}><PlanPage /></Suspense>} />
-        <Route path="/search" element={<Suspense fallback={null}><SearchPage /></Suspense>} />
-        <Route path="/family" element={<Suspense fallback={null}><FamilyPage /></Suspense>} />
+        <Route path="/card-reconciliation" element={<CardReconciliationPage />} />
+        <Route path="/stats" element={<StatsPage />} />
+        <Route path="/plan" element={<PlanPage />} />
+        <Route path="/search" element={<SearchPage />} />
+        <Route path="/family" element={<FamilyPage />} />
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="/settings/:section" element={<SettingsPage />} />
       </Route>

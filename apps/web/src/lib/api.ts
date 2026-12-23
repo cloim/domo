@@ -27,11 +27,14 @@ export class ApiError extends Error {
   }
 }
 
-export async function api<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
+export async function api<T>(path: string, init: { method?: string; body?: unknown; timeoutMs?: number } = {}): Promise<T> {
   if (init.method && init.method !== "GET" && !navigator.onLine) throw new ApiError(0, "인터넷에 연결한 뒤 다시 저장해 주세요.");
   const token = session.get();
   let res: Response;
   const requestSession = session.get();
+  // 응답이 오지 않는 연결에서 저장 버튼이 끝없이 돌지 않게 한다.
+  const timeout = new AbortController();
+  const timer = setTimeout(() => timeout.abort(), init.timeoutMs ?? 20_000);
   try {
     res = await fetch(`${API_BASE}${path}`, {
       method: init.method ?? "GET",
@@ -40,11 +43,21 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
         ...(token ? { authorization: `Bearer ${token}` } : {}),
       },
       body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+      signal: timeout.signal,
     });
   } catch {
+    clearTimeout(timer);
+    if (timeout.signal.aborted) throw new ApiError(0, "서버 응답이 늦어지고 있습니다. 잠시 후 다시 시도해 주세요.");
     throw new ApiError(0, "서버에 연결하지 못했습니다. 네트워크 상태를 확인해 주세요.");
   }
-  const data = res.headers.get("content-type")?.includes("json") ? await res.json() : null;
+  let data;
+  try {
+    data = res.headers.get("content-type")?.includes("json") ? await res.json() : null;
+  } catch {
+    throw new ApiError(0, "서버 응답을 끝까지 받지 못했습니다. 잠시 후 다시 시도해 주세요.");
+  } finally {
+    clearTimeout(timer);
+  }
   if (!res.ok) {
     if (res.status === 401 && requestSession === session.get()) {
       void session.clear();

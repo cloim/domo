@@ -22,7 +22,7 @@ export function InviteSection() {
 
   async function onRevoke(invite: Invite) {
     const ok = await dialog.confirm({ title: "초대 취소", message: `초대 코드 ${invite.code}를 더 이상 쓸 수 없게 할까요?`, confirmLabel: "초대 취소", danger: true });
-    if (ok) revoke.mutate(invite.id);
+    if (ok) revoke.mutate(invite.id, { onError: (err) => void dialog.alert("취소하지 못했습니다", err.message) });
   }
 
   return (

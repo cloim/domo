@@ -8,27 +8,25 @@ interface DialogRequest {
   cancelLabel?: string;
   danger?: boolean;
   kind: "alert" | "confirm";
+  resolve: (value: boolean) => void;
 }
 
 interface DialogApi {
   alert: (title: string, message: ReactNode) => Promise<void>;
-  confirm: (options: Omit<DialogRequest, "kind">) => Promise<boolean>;
+  confirm: (options: Omit<DialogRequest, "kind" | "resolve">) => Promise<boolean>;
 }
 
 const DialogContext = createContext<DialogApi | null>(null);
 
 /** 작업 결과와 오류는 공용 Modal(sm)로 알리고, 되돌리기 어려운 동작은 확인을 받는다. */
 export function DialogProvider({ children }: { children: ReactNode }) {
-  const [request, setRequest] = useState<DialogRequest | null>(null);
-  const resolver = useRef<(value: boolean) => void>(() => {});
+  // 안내가 겹치면 차례로 보여준다. 먼저 연 창의 응답이 사라지지 않는다.
+  const [queue, setQueue] = useState<DialogRequest[]>([]);
+  const request = queue[0];
   const confirmRef = useRef<HTMLButtonElement>(null);
 
   const open = useCallback(
-    (req: DialogRequest) =>
-      new Promise<boolean>((resolve) => {
-        resolver.current = resolve;
-        setRequest(req);
-      }),
+    (req: Omit<DialogRequest, "resolve">) => new Promise<boolean>((resolve) => setQueue((q) => [...q, { ...req, resolve }])),
     [],
   );
 
@@ -38,8 +36,8 @@ export function DialogProvider({ children }: { children: ReactNode }) {
   });
 
   const close = (value: boolean) => {
-    setRequest(null);
-    resolver.current(value);
+    setQueue((q) => q.filter((r) => r !== request));
+    request?.resolve(value);
   };
 
   return (
