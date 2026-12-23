@@ -69,8 +69,10 @@ export async function familyRoutes(app: FastifyInstance, { db }: { db: Db }) {
       ),
     ]);
     const progress = budgetProgress(bs.map((b) => ({ ...b, month })), rows.map(dto), cats.map((c) => ({ ...c, archived: !!c.archivedAt })), methods.map((m) => ({ ...m, archived: !!m.archivedAt })), month);
-    for (const b of progress.filter((b) => b.ratio >= 0.8)) await db.insert(budgetAlerts).values({ householdId: me.householdId, month, categoryId: b.categoryId, amount: b.amount, spent: b.spent }).onConflictDoNothing();
-    return { ok: true };
+    const reached = progress.filter((b) => b.ratio >= 0.8).map((b) => ({ householdId: me.householdId, month, categoryId: b.categoryId, amount: b.amount, spent: b.spent }));
+    const added = reached.length ? await db.insert(budgetAlerts).values(reached).onConflictDoNothing().returning({ id: budgetAlerts.id }) : [];
+    // 화면은 새 알림이 생겼을 때만 가족 소식을 다시 받는다.
+    return { ok: true, created: added.length };
   });
 
   async function ownHouseholdTransaction(householdId: string, rawId: string) {

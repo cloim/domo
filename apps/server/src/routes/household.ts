@@ -6,6 +6,7 @@ import type { Config } from "../config.ts";
 import type { Db } from "../db/client.ts";
 import { categories, householdMembers, householdMembershipRevocations, households, invites, paymentMethods, recurringExpenses, transactions, users } from "../db/schema.ts";
 import { HttpError, parse, requireMember, requireOwner, userIdOf } from "../http.ts";
+import { GUESS_LIMIT } from "./auth.ts";
 
 const INVITE_DAYS = 7;
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -60,8 +61,8 @@ export async function householdRoutes(app: FastifyInstance, { db, config }: { db
   /** 화면들이 공유하는 기준 정보. 한 번 받아 클라이언트에서 재사용한다. */
   app.get("/api/household", async (req) => {
     const me = await requireMember(db, req);
-    const [household] = await db.select().from(households).where(eq(households.id, me.householdId));
-    const [members, methods, cats] = await Promise.all([
+    const [[household], members, methods, cats] = await Promise.all([
+      db.select().from(households).where(eq(households.id, me.householdId)),
       db.select(memberColumns).from(householdMembers).innerJoin(users, eq(users.id, householdMembers.userId)).where(eq(householdMembers.householdId, me.householdId)).orderBy(asc(householdMembers.joinedAt)),
       db.select().from(paymentMethods).where(eq(paymentMethods.householdId, me.householdId)).orderBy(asc(paymentMethods.sortOrder), asc(paymentMethods.createdAt)),
       db.select().from(categories).where(eq(categories.householdId, me.householdId)).orderBy(asc(categories.sortOrder), asc(categories.createdAt)),
@@ -153,19 +154,19 @@ export async function householdRoutes(app: FastifyInstance, { db, config }: { db
     return row;
   }
 
-  app.post("/api/invites/preview", async (req) => {
+  app.post("/api/invites/preview", { config: GUESS_LIMIT }, async (req) => {
     const { code } = parse(joinInputSchema, req.body);
     const invite = await findInvite(db, code);
     return { householdName: invite.householdName };
   });
 
   // 이미 설치된 앱은 이 경로로 미리보기를 확인한다.
-  app.get<{ Params: { code: string } }>("/api/invites/:code/preview", async (req) => {
+  app.get<{ Params: { code: string } }>("/api/invites/:code/preview", { config: GUESS_LIMIT }, async (req) => {
     const invite = await findInvite(db, req.params.code);
     return { householdName: invite.householdName };
   });
 
-  app.post("/api/join", async (req) => {
+  app.post("/api/join", { config: GUESS_LIMIT }, async (req) => {
     const userId = userIdOf(req);
     const { code } = parse(joinInputSchema, req.body);
     return db.transaction(async (tx) => {

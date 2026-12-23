@@ -116,6 +116,9 @@ function extractJson(text: string): unknown {
   }
 }
 
+/** 외부 AI로 나가는 요청의 사용자별 제한 */
+const AI_LIMIT = { rateLimit: { max: 20, timeWindow: "1 minute" } };
+
 export async function aiRoutes(app: FastifyInstance, { db, config }: { db: Db; config: Config }) {
   const activeRequests = new Set<string>();
   async function withAiSlot<T>(userId: string, work: () => Promise<T>): Promise<T> {
@@ -182,7 +185,7 @@ export async function aiRoutes(app: FastifyInstance, { db, config }: { db: Db; c
     return { ok: true };
   });
 
-  app.post("/api/ai/models", async (req) => withAiSlot(userIdOf(req), async () => {
+  app.post("/api/ai/models", { config: AI_LIMIT }, async (req) => withAiSlot(userIdOf(req), async () => {
     const body = parse(aiRequestSchema, req.body);
     const { cfg, key } = await resolve(userIdOf(req), body);
     if (aiFormatOf(cfg.provider) !== "openai") return [];
@@ -194,7 +197,7 @@ export async function aiRoutes(app: FastifyInstance, { db, config }: { db: Db; c
   }));
 
   /** 알림 한 건을 분석해 템플릿을 제안하고, 그 알림에 실제로 맞는지 확인해 함께 돌려준다. */
-  app.post("/api/ai/analyze-notification", async (req) => withAiSlot(userIdOf(req), async () => {
+  app.post("/api/ai/analyze-notification", { config: AI_LIMIT }, async (req) => withAiSlot(userIdOf(req), async () => {
     const body = parse(aiAnalyzeSchema, req.body);
     const { cfg, key } = await resolve(userIdOf(req), body);
     const started = Date.now();

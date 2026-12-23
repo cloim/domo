@@ -5,7 +5,7 @@ import { pruneNotifyHistory } from "./routes/notify.ts";
 import { generateRecurring } from "./routes/recurring.ts";
 
 const config = loadConfig();
-const { db } = createDb(config.databaseUrl);
+const { db, close } = createDb(config.databaseUrl);
 await runMigrations(db);
 const app = await buildApp({ db, config });
 await app.listen({ port: config.port, host: config.host });
@@ -20,4 +20,20 @@ const runRecurring = () =>
     pruneNotifyHistory(db).catch((err) => app.log.error(err, "알림 이력 정리 실패")),
   ]);
 await runRecurring();
-setInterval(runRecurring, RECURRING_INTERVAL_MS);
+let running: Promise<unknown> | null = null;
+const timer = setInterval(() => {
+  // 앞 작업이 길어지면 겹쳐 돌리지 않는다.
+  running ??= runRecurring().finally(() => { running = null; });
+}, RECURRING_INTERVAL_MS);
+
+// 배포로 멈출 때 처리 중인 요청과 주기 작업을 마치고 DB 연결을 닫는다.
+let stopping = false;
+for (const signal of ["SIGTERM", "SIGINT"] as const) {
+  process.on(signal, () => {
+    if (stopping) return;
+    stopping = true;
+    clearInterval(timer);
+    setTimeout(() => process.exit(1), 8_000).unref();
+    void app.close().then(() => running).then(close).then(() => process.exit(0), () => process.exit(1));
+  });
+}

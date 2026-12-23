@@ -1,16 +1,30 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { OAuth2Client } from "google-auth-library";
-import { SignJWT } from "jose";
+import { eq, sql } from "drizzle-orm";
+import { jwtVerify, SignJWT } from "jose";
 import { z } from "zod";
 import type { Config } from "../config.ts";
 import type { Db } from "../db/client.ts";
 import { users } from "../db/schema.ts";
-import { HttpError, parse } from "../http.ts";
+import { HttpError, parse, userIdOf } from "../http.ts";
 
 const SESSION_DAYS = 90;
 
-export function sessionKey(config: Config) {
+/** 로그인과 초대처럼 값을 맞혀 볼 수 있는 경로의 제한 */
+export const GUESS_LIMIT = { rateLimit: { max: 30, timeWindow: "1 minute" } };
+
+function sessionKey(config: Config) {
   return new TextEncoder().encode(config.jwtSecret);
+}
+
+/** 서명과 만료를 확인한다. 버전이 없는 토큰은 이 기능 이전에 발급한 것이라 0으로 본다. */
+export async function readSession(config: Config, token: string) {
+  try {
+    const { payload } = await jwtVerify(token, sessionKey(config), { algorithms: ["HS256"] });
+    return payload.sub ? { userId: payload.sub, version: Number(payload.v ?? 0) } : null;
+  } catch {
+    return null;
+  }
 }
 
 /** 터널(Cloudflare)을 거치지 않은 이 PC 내부 요청인지 확인한다. */
@@ -31,7 +45,7 @@ export async function authRoutes(app: FastifyInstance, { db, config }: { db: Db;
       .values({ googleSub: profile.sub, email: profile.email, name: profile.name, avatarUrl: profile.avatarUrl })
       .onConflictDoUpdate({ target: users.googleSub, set: { email: profile.email, name: profile.name, avatarUrl: profile.avatarUrl } })
       .returning();
-    const token = await new SignJWT({})
+    const token = await new SignJWT({ v: user!.sessionVersion })
       .setProtectedHeader({ alg: "HS256" })
       .setSubject(user!.id)
       .setIssuedAt()
@@ -42,7 +56,13 @@ export async function authRoutes(app: FastifyInstance, { db, config }: { db: Db;
 
   app.get("/api/auth/config", async (req) => ({ googleClientId: config.googleClientId, devLogin: config.devLogin && isLocalRequest(req) }));
 
-  app.post("/api/auth/google", async (req) => {
+  /** 휴대폰을 잃어버렸을 때처럼 이 계정의 모든 로그인을 끊는다. 지금 쓰는 기기도 다시 로그인해야 한다. */
+  app.post("/api/auth/logout-all", async (req) => {
+    await db.update(users).set({ sessionVersion: sql`${users.sessionVersion} + 1` }).where(eq(users.id, userIdOf(req)));
+    return { ok: true };
+  });
+
+  app.post("/api/auth/google", { config: GUESS_LIMIT }, async (req) => {
     if (!config.googleClientId) throw new HttpError(503, "구글 로그인이 아직 설정되지 않았습니다.");
     const { idToken } = parse(z.object({ idToken: z.string().min(10) }), req.body);
     const ticket = await google.verifyIdToken({ idToken, audience: config.googleClientId }).catch(() => {

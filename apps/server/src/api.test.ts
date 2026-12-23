@@ -1,7 +1,13 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import Fastify, { type FastifyInstance } from "fastify";
+import { SignJWT } from "jose";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildApp } from "./app.ts";
+import type { Config } from "./config.ts";
 import { createDb, runMigrations } from "./db/client.ts";
 import { generateRecurring } from "./routes/recurring.ts";
 import { nowLocalDateTime } from "@domo/core";
@@ -37,11 +43,10 @@ beforeAll(async () => {
   process.env.NODE_ENV = "test";
   await db.execute(sql`DROP SCHEMA IF EXISTS public CASCADE; DROP SCHEMA IF EXISTS drizzle CASCADE; CREATE SCHEMA public;`);
   await runMigrations(db);
-  app = await buildApp({
-    db,
-    config: { port: 0, databaseUrl: "", jwtSecret: "test-secret", googleClientId: null, devLogin: true, publicUrl: "https://domo.test", webDist: null, aiSecretKey: null, host: "127.0.0.1", aiAllowPrivateHosts: true },
-  });
+  app = await buildApp({ db, config: testConfig });
 });
+
+const testConfig: Config = { port: 0, databaseUrl: "", jwtSecret: "test-secret", googleClientId: null, devLogin: true, publicUrl: "https://domo.test", webDist: null, aiSecretKey: null, host: "127.0.0.1", aiAllowPrivateHosts: true };
 
 afterAll(async () => {
   await app.close();
@@ -549,5 +554,129 @@ describe("예산과 가족 소식", () => {
     expect((await owner("GET", "/api/transactions?start=2026-03-01&end=2026-03-31")).json()).toHaveLength(0);
     await owner("PATCH", `/api/transactions/${t.id}`, { ...input, installmentMonths: 3 });
     expect((await owner("GET", "/api/transactions?start=2026-03-31&end=2026-03-31")).json().map((x: { id: string }) => x.id)).toContain(t.id);
+  });
+});
+
+describe("세션과 요청 보호", () => {
+  const card = { kind: "expense", counterparty: "멱등 마트", memo: "우유 100%_할인", amount: 12000, installmentMonths: 1, occurredAt: "2026-10-05T10:00" };
+  async function household(email: string) {
+    const owner = await login(email, "보호 검증");
+    await owner("POST", "/api/households", { name: "보호 검증" });
+    const base = (await owner("GET", "/api/household")).json();
+    const child = base.categories.find((c: { kind: string; parentId: string | null }) => c.kind === "expense" && c.parentId);
+    return { owner, base, input: { ...card, paymentMethodId: base.paymentMethods[0].id, categoryId: child.id } };
+  }
+
+  it("모든 기기에서 로그아웃하면 이전 로그인은 끊기고 새 로그인은 된다", async () => {
+    const phone = await login("lost@test.com", "분실");
+    const pc = await login("lost@test.com", "분실");
+    const other = await login("not-lost@test.com", "다른 사람");
+    expect((await app.inject({ method: "POST", url: "/api/auth/logout-all" })).statusCode).toBe(401);
+    expect((await pc("POST", "/api/auth/logout-all")).statusCode).toBe(200);
+    expect((await phone("GET", "/api/me")).statusCode).toBe(401);
+    expect((await pc("GET", "/api/me")).statusCode).toBe(401);
+    expect((await other("GET", "/api/me")).statusCode).toBe(200);
+    expect((await (await login("lost@test.com", "분실"))("GET", "/api/me")).statusCode).toBe(200);
+  });
+
+  it("버전이 없는 기존 토큰은 받고, 서명 방식이 다르거나 없는 사용자의 토큰은 거절한다", async () => {
+    const { owner } = await household("legacy@test.com");
+    const userId = (await owner("GET", "/api/me")).json().user.id;
+    const key = new TextEncoder().encode(testConfig.jwtSecret);
+    const status = async (alg: string, sub: string) => {
+      const value = await new SignJWT({}).setProtectedHeader({ alg }).setSubject(sub).setExpirationTime("1h").sign(key);
+      return (await app.inject({ method: "GET", url: "/api/me", headers: { authorization: `Bearer ${value}` } })).statusCode;
+    };
+    expect(await status("HS256", userId)).toBe(200);
+    expect(await status("HS512", userId)).toBe(401);
+    expect(await status("HS256", randomUUID())).toBe(401);
+  });
+
+  it("허용한 출처에만 CORS를 열고 사전 요청 결과를 기억시킨다", async () => {
+    const preflight = async (origin: string) => (await app.inject({ method: "OPTIONS", url: "/api/me", headers: { origin } })).headers;
+    expect((await preflight("https://localhost"))["access-control-allow-origin"]).toBe("https://localhost");
+    expect((await preflight("https://localhost"))["access-control-max-age"]).toBe("7200");
+    expect((await preflight("https://domo.test"))["access-control-allow-origin"]).toBe("https://domo.test");
+    expect((await preflight("https://evil.example"))["access-control-allow-origin"]).toBeUndefined();
+    const production = await buildApp({ db, config: { ...testConfig, devLogin: false } });
+    const local = await production.inject({ method: "OPTIONS", url: "/api/me", headers: { origin: "http://localhost:5173" } });
+    expect(local.headers["access-control-allow-origin"]).toBeUndefined();
+    await production.close();
+  });
+
+  it("형식이 틀린 번호와 달력에 없는 날짜를 서버 오류 없이 거절한다", async () => {
+    const { owner, input } = await household("invalid@test.com");
+    for (const [method, url] of [["DELETE", "/api/transactions/abc"], ["DELETE", "/api/members/abc"], ["DELETE", "/api/invites/abc"], ["PATCH", "/api/categories/abc"], ["GET", "/api/recurring/abc/history"]] as const) {
+      expect((await owner(method, url, method === "PATCH" ? { name: "x" } : undefined)).statusCode).toBe(404);
+    }
+    expect((await owner("GET", "/api/transactions?start=2026-02-31&end=2026-13-01")).statusCode).toBe(400);
+    expect((await owner("POST", "/api/transactions", { ...input, occurredAt: "2026-02-31T10:00" })).statusCode).toBe(400);
+  });
+
+  it("같은 기록 번호로 다시 보내면 하나만 남기고 남의 번호는 쓰지 못한다", async () => {
+    const { owner, input } = await household("idempotent@test.com");
+    const clientId = randomUUID();
+    const [a, b] = await Promise.all([owner("POST", "/api/transactions", { ...input, clientId }), owner("POST", "/api/transactions", { ...input, clientId })]);
+    expect([a.json().id, b.json().id]).toEqual([clientId, clientId]);
+    expect((await owner("POST", "/api/transactions", { ...input, clientId, amount: 13000 })).json().amount).toBe(13000);
+    expect((await owner("GET", "/api/transactions/search")).json()).toMatchObject({ total: 1, items: [{ id: clientId, amount: 13000 }] });
+    const other = await household("idempotent-other@test.com");
+    expect((await other.owner("POST", "/api/transactions", { ...other.input, clientId })).statusCode).toBe(409);
+    expect((await owner("GET", "/api/transactions/search")).json().items[0].amount).toBe(13000);
+  });
+
+  it("전체 기간 검색은 가계 안에서 문구, 작성자, 금액으로 찾아 나눠 준다", async () => {
+    const { owner, base, input } = await household("search@test.com");
+    for (const [i, occurredAt] of ["2024-01-01T10:00", "2025-05-05T10:00", "2026-10-05T10:00"].entries()) await owner("POST", "/api/transactions", { ...input, amount: 1000 * (i + 1), occurredAt });
+    await owner("POST", "/api/transactions", { ...input, counterparty: "CAFE Domo", memo: null, amount: 500 });
+    const search = async (query: object) => (await owner("GET", `/api/transactions/search?${new URLSearchParams(query as Record<string, string>)}`)).json();
+    expect(await search({ q: "cafe" })).toMatchObject({ total: 1, items: [{ counterparty: "CAFE Domo" }] });
+    expect((await search({ q: "100%_" })).total).toBe(3);
+    expect((await search({ q: "1000_" })).total).toBe(0);
+    const page = await search({ q: "멱등", min: "2000", max: "", member: base.me.memberId, limit: "1", offset: "1" });
+    expect(page).toMatchObject({ total: 2, items: [{ occurredAt: "2025-05-05T10:00" }] });
+    expect((await search({ member: randomUUID() })).total).toBe(0);
+    const other = await household("search-other@test.com");
+    expect((await other.owner("GET", "/api/transactions/search")).json()).toEqual({ total: 0, items: [] });
+    expect((await other.owner("GET", "/api/transactions/search?min=abc")).statusCode).toBe(400);
+  });
+
+  it("초대 코드 확인은 사용자마다 횟수를 제한한다", async () => {
+    const guesser = await login("guesser@test.com", "추측");
+    const other = await login("guesser-other@test.com", "다른 사람");
+    const statuses = [];
+    for (let i = 0; i < 31; i++) statuses.push((await guesser("POST", "/api/invites/preview", { code: "WRONG234" })).statusCode);
+    expect(statuses.slice(0, 30).every((s) => s === 404)).toBe(true);
+    expect(statuses[30]).toBe(429);
+    expect((await other("POST", "/api/invites/preview", { code: "WRONG234" })).statusCode).toBe(404);
+  });
+
+  it("화면 파일에 보안 헤더와 알맞은 캐시를 붙이고 없는 자산은 404로 답한다", async () => {
+    const root = mkdtempSync(join(tmpdir(), "domo-web-"));
+    mkdirSync(join(root, "assets"));
+    writeFileSync(join(root, "index.html"), "<html></html>");
+    writeFileSync(join(root, "sw.js"), "");
+    writeFileSync(join(root, "assets", "index-abc.js"), "");
+    const web = await buildApp({ db, config: { ...testConfig, webDist: root } });
+    try {
+      const get = (url: string) => web.inject({ method: "GET", url });
+      for (const url of ["/", "/records"]) {
+        const page = await get(url);
+        expect(page.statusCode).toBe(200);
+        expect(page.headers["cache-control"]).toBe("no-cache");
+        expect(page.headers["content-security-policy"]).toMatch(/script-src 'self' 'nonce-[^']+' https:\/\/accounts\.google\.com\/gsi\/client;.*frame-ancestors 'none'/);
+        expect(page.headers["x-content-type-options"]).toBe("nosniff");
+      }
+      expect((await get("/join")).headers["referrer-policy"]).toBe("no-referrer");
+      expect((await get("/sw.js")).headers["cache-control"]).toBe("no-cache");
+      expect((await get("/assets/index-abc.js")).headers["cache-control"]).toContain("immutable");
+      const missing = await get("/assets/index-old.js");
+      expect(missing.statusCode).toBe(404);
+      expect(missing.headers["cache-control"]).toBe("no-store");
+      expect((await get("/api/health")).json()).toEqual({ ok: true });
+    } finally {
+      await web.close();
+      rmSync(root, { recursive: true });
+    }
   });
 });

@@ -17,6 +17,9 @@ export interface Config {
   aiAllowPrivateHosts: boolean;
 }
 
+/** 앱(Capacitor WebView)의 출처. 웹은 publicUrl 과 같은 출처라 CORS가 필요 없다. */
+export const APP_ORIGIN = "https://localhost";
+
 function required(name: string): string {
   const value = process.env[name];
   if (!value) throw new Error(`환경 변수 ${name} 가 필요합니다.`);

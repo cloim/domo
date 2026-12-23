@@ -13,6 +13,7 @@ import {
   isCreditCard,
   nowLocalDateTime,
   monthRange,
+  isRealDate,
   suggestCategory,
   type CardSettlement,
   type YearMonth,
@@ -26,7 +27,18 @@ import type { Db } from "../db/client.ts";
 import { categories, householdMembers, paymentMethods, recurringExpenses, transactions, notifyDevices, notifyRegistrations } from "../db/schema.ts";
 import { HttpError, parse, requireMember, userIdOf, type MemberRow } from "../http.ts";
 
-const rangeSchema = z.object({ start: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), end: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) });
+const day = z.string().refine(isRealDate, "날짜를 다시 확인해 주세요.");
+const rangeSchema = z.object({ start: day, end: day });
+const MAX_AMOUNT = 10_000_000_000;
+const emptyToUndefined = (v: unknown) => (v === "" ? undefined : v);
+const searchSchema = z.object({
+  q: z.string().trim().max(100).default(""),
+  member: z.preprocess(emptyToUndefined, z.string().uuid().optional()),
+  min: z.preprocess(emptyToUndefined, z.coerce.number().int().min(0).max(MAX_AMOUNT).optional()),
+  max: z.preprocess(emptyToUndefined, z.coerce.number().int().min(0).max(MAX_AMOUNT).optional()),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+  offset: z.coerce.number().int().min(0).max(1_000_000).default(0),
+});
 const settlementMonth = z.string().regex(/^20\d{2}-(0[1-9]|1[0-2])$/).transform((s) => s as YearMonth);
 
 const toDto = (t: typeof transactions.$inferSelect) => ({
@@ -48,7 +60,7 @@ const toDto = (t: typeof transactions.$inferSelect) => ({
 export async function ledgerRoutes(app: FastifyInstance, { db }: { db: Db }) {
   async function settlementCandidates(executor: Pick<Db, "select">, householdId: string, month: YearMonth) {
     const methods = await executor.select().from(paymentMethods).where(eq(paymentMethods.householdId, householdId));
-    const cats = await executor.select().from(categories).where(eq(categories.householdId, householdId));
+    const cats = (await executor.select().from(categories).where(eq(categories.householdId, householdId))).map((c) => ({ ...c, archived: !!c.archivedAt }));
     const cards = methods.filter(isCreditCard);
     const cycles = cards.map((m) => billingCycle(m, month)).filter((c) => c !== null);
     if (!cycles.length) return [];
@@ -70,7 +82,7 @@ export async function ledgerRoutes(app: FastifyInstance, { db }: { db: Db }) {
       if (!bill || bill.amount <= 0) continue;
       // 이관되었거나 수동으로 입력한 같은 카드의 대금도 다시 만들지 않는다.
       const recorded = paid.some((t) => (t.settlementMethodId === card.id && t.settlementMonth === month) ||
-        (t.kind === "expense" && isCardPayment(t.categoryId, cats.map((c) => ({ ...c, archived: !!c.archivedAt }))) &&
+        (t.kind === "expense" && isCardPayment(t.categoryId, cats) &&
           t.amount === bill.amount && t.occurredAt.slice(0, 10) === bill.paymentDate &&
           (t.counterparty === card.name || t.counterparty === card.issuer)));
       result.push({ ...bill, paymentMethodId: card.id, name: card.name, recorded });
@@ -156,7 +168,25 @@ export async function ledgerRoutes(app: FastifyInstance, { db }: { db: Db }) {
     return rows.map(toDto);
   });
 
-  /** 같은 거래처의 가장 최근 기록으로 분류와 지출수단을 추천한다(알림 등록 화면용). */
+  /** 전체 기간 검색. 거래처와 메모, 작성자, 금액으로 찾아 최신순으로 나눠 준다. */
+  app.get("/api/transactions/search", async (req) => {
+    const me = await requireMember(db, req);
+    const { q, member, min, max, limit, offset } = parse(searchSchema, req.query);
+    const where = and(
+      eq(transactions.householdId, me.householdId),
+      q ? sql`POSITION(LOWER(${q}) IN LOWER(${transactions.counterparty} || ' ' || COALESCE(${transactions.memo}, ''))) > 0` : undefined,
+      member ? eq(transactions.memberId, member) : undefined,
+      min !== undefined ? gte(transactions.amount, min) : undefined,
+      max !== undefined ? lte(transactions.amount, max) : undefined,
+    );
+    const [[total], rows] = await Promise.all([
+      db.select({ n: count() }).from(transactions).where(where),
+      db.select().from(transactions).where(where).orderBy(desc(transactions.occurredAt), desc(transactions.id)).limit(limit).offset(offset),
+    ]);
+    return { total: total!.n, items: rows.map(toDto) };
+  });
+
+  // 0.4.11 이하 앱의 검색과 생활비 계획이 쓴다. 지금 화면은 /search 와 기간 조회를 쓴다.
   app.get("/api/transactions/all", async (req) => {
     const me = await requireMember(db, req);
     return (await db.select().from(transactions).where(eq(transactions.householdId, me.householdId)).orderBy(desc(transactions.occurredAt))).map(toDto);
@@ -222,7 +252,11 @@ export async function ledgerRoutes(app: FastifyInstance, { db }: { db: Db }) {
 
   app.post("/api/transactions", async (req) => {
     const me = await requireMember(db, req);
-    const { pendingId, ...input } = parse(transactionInputSchema.extend({ pendingId: z.string().min(1).max(101).optional() }), req.body);
+    const { pendingId, clientId, ...input } = parse(transactionInputSchema.safeExtend({
+      pendingId: z.string().min(1).max(101).optional(),
+      // 화면이 만든 기록 번호. 응답을 못 받아 다시 보내도 같은 기록 하나만 남는다.
+      clientId: z.string().uuid().optional(),
+    }), req.body);
     await assertRefs(me, input);
     if (pendingId) return db.transaction(async (tx) => {
       // 같은 알림을 PC와 휴대폰에서 동시에 처리해도 거래는 하나만 만든다.
@@ -241,8 +275,17 @@ export async function ledgerRoutes(app: FastifyInstance, { db }: { db: Db }) {
       await tx.update(notifyRegistrations).set({ status: "registered", transactionId: saved!.id }).where(eq(notifyRegistrations.id, pendingId));
       return toDto(saved!);
     });
-    const [row] = await db.insert(transactions).values({ ...input, householdId: me.householdId, memberId: me.id }).returning();
-    return toDto(row!);
+    const values = { ...input, householdId: me.householdId, memberId: me.id };
+    const [row] = clientId
+      ? await db.insert(transactions).values({ ...values, id: clientId }).onConflictDoUpdate({
+        // 첫 요청이 저장된 뒤 내용을 고쳐 다시 보냈다면 마지막 내용을 남긴다. 다른 구성원의 기록은 건드리지 않는다.
+        target: transactions.id,
+        set: input,
+        setWhere: and(eq(transactions.householdId, me.householdId), eq(transactions.memberId, me.id)),
+      }).returning()
+      : await db.insert(transactions).values(values).returning();
+    if (!row) throw new HttpError(409, "저장하지 못했습니다. 화면을 새로 열고 다시 시도해 주세요.");
+    return toDto(row);
   });
 
   app.patch<{ Params: { id: string } }>("/api/transactions/:id", async (req) => {

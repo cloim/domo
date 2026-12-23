@@ -9,6 +9,8 @@ export const users = pgTable("users", {
   email: text("email").notNull(),
   name: text("name").notNull(),
   avatarUrl: text("avatar_url"),
+  /** 올리면 이전에 발급한 로그인 토큰이 모두 무효가 된다. */
+  sessionVersion: integer("session_version").notNull().default(0),
   createdAt: createdAt(),
 });
 
@@ -64,7 +66,7 @@ export const notifyNotifications = pgTable(
     postedAt: timestamp("posted_at", { withTimezone: true }).notNull(),
     matchedTemplateId: text("matched_template_id"),
   },
-  (t) => [uniqueIndex("notify_notifications_device_local_uq").on(t.deviceId, t.localId), uniqueIndex("notify_notifications_device_event_uq").on(t.deviceId, t.eventKey), index("notify_notifications_device_pkg_idx").on(t.deviceId, t.packageName, t.postedAt)],
+  (t) => [uniqueIndex("notify_notifications_device_local_uq").on(t.deviceId, t.localId), uniqueIndex("notify_notifications_device_event_uq").on(t.deviceId, t.eventKey), index("notify_notifications_device_pkg_idx").on(t.deviceId, t.packageName, t.postedAt), index("notify_notifications_device_posted_idx").on(t.deviceId, t.postedAt), index("notify_notifications_posted_idx").on(t.postedAt)],
 );
 
 /** 처리 대기함은 알림 원문 이력의 보관 기간과 별도로 관리한다. */
@@ -213,7 +215,7 @@ export const transactions = pgTable(
     createdAt: createdAt(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => sql`now()`),
   },
-  (t) => [index("transactions_household_occurred_idx").on(t.householdId, t.occurredAt), index("transactions_household_last_installment_idx").on(t.householdId, t.lastInstallmentAt), uniqueIndex("transactions_settlement_uq").on(t.settlementMethodId, t.settlementMonth)],
+  (t) => [index("transactions_household_occurred_idx").on(t.householdId, t.occurredAt), index("transactions_household_last_installment_idx").on(t.householdId, t.lastInstallmentAt), index("transactions_household_created_idx").on(t.householdId, t.createdAt), index("transactions_recurring_idx").on(t.recurringId), uniqueIndex("transactions_settlement_uq").on(t.settlementMethodId, t.settlementMonth)],
 );
 
 export const budgets = pgTable("budgets", {

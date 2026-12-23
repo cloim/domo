@@ -28,11 +28,12 @@ const toDto = (r: RecurringRow) => ({
  */
 export async function generateRecurring(db: Db, today = nowLocalDateTime().slice(0, 10), householdId?: string) {
   const candidates = await db
-    .select({ id: recurringExpenses.id })
+    .select()
     .from(recurringExpenses)
     .where(householdId ? and(isNull(recurringExpenses.archivedAt), eq(recurringExpenses.householdId, householdId)) : isNull(recurringExpenses.archivedAt));
   let created = 0;
-  for (const { id } of candidates) {
+  // 대부분은 이번 달 기록을 이미 만들었으므로, 만들 달이 있는 항목만 잠그고 다시 확인한다.
+  for (const { id } of candidates.filter((row) => dueRecurringMonths(toDto(row), today).length > 0)) {
     await db.transaction(async (tx) => {
       const [row] = await tx.select().from(recurringExpenses).where(eq(recurringExpenses.id, id)).for("update");
       if (!row) return;
