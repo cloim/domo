@@ -1,3 +1,9 @@
 packages:
   - packages/*
   - apps/*
+
+# 직접 쓰는 패키지가 아직 취약한 버전을 요구하는 간접 의존성만 올린다. 상위 패키지가 따라오면 지운다.
+overrides:
+  semver@<7.8.6: ^7.8.6
+  "@esbuild-kit/core-utils>esbuild": ^0.25.0
+  plist@<5.0.1: ^5.0.1
