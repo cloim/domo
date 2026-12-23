@@ -113,7 +113,9 @@ function amountBonus(amount: number | null | undefined, past: number) {
  */
 function commonMemoWords(rows: CategorizeHistory[]) {
   const seen = new Map<string, number>();
-  for (const h of rows) for (const w of new Set(normalizeText(h.memo).split(" "))) if (w) seen.set(w, (seen.get(w) ?? 0) + 1);
+  const memos = new Map<string, number>();
+  for (const h of rows) if (h.memo) memos.set(h.memo, (memos.get(h.memo) ?? 0) + 1);
+  for (const [memo, n] of memos) for (const w of new Set(normalizeText(memo).split(" "))) if (w) seen.set(w, (seen.get(w) ?? 0) + n);
   const limit = Math.max(20, rows.length * 0.03);
   return new Set([...seen].filter(([, n]) => n > limit).map(([w]) => w));
 }
@@ -125,17 +127,32 @@ function fromHistory(input: CategorizeInput, history: CategorizeHistory[], usabl
   const memo = textOf(input.memo, stop);
   if (!cp.compact && !memo.compact) return null;
   const scores = new Map<string, { score: number; text: number; method: string | null; methodWeight: number }>();
+  // 가계부는 같은 거래처와 내용이 반복되므로 문구별로 한 번만 비교하고 다시 쓴다.
+  const compared = (stopWords?: Set<string>) => {
+    const cache = new Map<string, { toCp: number; toMemo: number; empty: boolean }>();
+    return (value: string | null) => {
+      const key = value ?? "";
+      let found = cache.get(key);
+      if (!found) {
+        const t = textOf(value, stopWords);
+        cache.set(key, (found = { toCp: similarity(cp, t), toMemo: similarity(memo, t), empty: !t.compact }));
+      }
+      return found;
+    };
+  };
+  const compareCp = compared();
+  const compareMemo = compared(stop);
   for (const h of rows) {
-    const hCp = textOf(h.counterparty);
-    const hMemo = textOf(h.memo, stop);
-    const cpSim = similarity(cp, hCp);
-    const memoSim = similarity(memo, hMemo);
+    const hCp = compareCp(h.counterparty);
+    const hMemo = compareMemo(h.memo);
+    const cpSim = hCp.toCp;
+    const memoSim = hMemo.toMemo;
     // 내용 칸에 상호를 적거나 거래처 칸에 품목을 적는 습관도 따라간다.
-    const cross = Math.max(similarity(memo, hCp), similarity(cp, hMemo));
+    const cross = Math.max(hCp.toMemo, hMemo.toCp);
     const text = Math.max(cpSim, memoSim * 0.9, cross * 0.7);
     if (text < MIN_TEXT) continue;
     let weight = 1;
-    if (cpSim >= MIN_TEXT && memo.compact && hMemo.compact) weight = memoSim > 0 ? weight + memoSim : weight * 0.8;
+    if (cpSim >= MIN_TEXT && memo.compact && !hMemo.empty) weight = memoSim > 0 ? weight + memoSim : weight * 0.8;
     weight += amountBonus(input.amount, h.amount);
     const age = Math.max(0, (now - Date.parse(h.occurredAt)) / DAY);
     const recency = Number.isFinite(age) ? Math.max(0.15, 0.5 ** (age / HALF_LIFE_DAYS)) : 0.15;
