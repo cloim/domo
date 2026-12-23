@@ -1,5 +1,7 @@
 package com.cloimism.domo.notify;
 
+import java.util.Calendar;
+import java.util.GregorianCalendar;
 import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -11,6 +13,11 @@ import java.util.regex.PatternSyntaxException;
  */
 public final class NotifyMatcher {
     private NotifyMatcher() {}
+
+    /** 서버가 받는 상한(notifyPrefillSchema). 넘는 값을 올리면 서버가 묶음 전체를 거절해 이후 동기화가 막힌다. */
+    private static final int MAX_AMOUNT_DIGITS = 11;
+    private static final int MAX_COUNTERPARTY = 500;
+    private static final int MAX_MEMO = 4000;
 
     public static final class Match {
         public final String kind;
@@ -72,10 +79,16 @@ public final class NotifyMatcher {
         }
     }
 
-    private static String clean(String value) {
+    private static String clean(String value, int max) {
         if (value == null) return null;
         String trimmed = value.trim();
-        return trimmed.isEmpty() ? null : trimmed;
+        if (trimmed.isEmpty()) return null;
+        return trimmed.length() > max ? trimmed.substring(0, max) : trimmed;
+    }
+
+    /** 2월 31일처럼 달력에 없는 날짜인지 확인한다. */
+    private static boolean isRealDate(int year, int month, int day) {
+        return day <= new GregorianCalendar(year, month - 1, 1).getActualMaximum(Calendar.DAY_OF_MONTH);
     }
 
     /** postedAt 은 yyyy-MM-ddTHH:mm. 맞지 않거나 금액이 없으면 null */
@@ -93,10 +106,10 @@ public final class NotifyMatcher {
         if (!m.find()) return null;
         String rawAmount = group(m, "amount");
         if (rawAmount == null) return null;
-        String digits = rawAmount.replaceAll("[^\\d]", "");
-        if (digits.isEmpty()) return null;
+        String digits = rawAmount.replaceAll("[^\\d]", "").replaceFirst("^0+", "");
+        // 자릿수를 먼저 확인해 긴 숫자에서 예외가 나지 않게 한다.
+        if (digits.isEmpty() || digits.length() > MAX_AMOUNT_DIGITS) return null;
         long amount = Long.parseLong(digits);
-        if (amount <= 0) return null;
 
         String date = postedAt.substring(0, 10);
         Integer month = number(group(m, "month"));
@@ -105,7 +118,11 @@ public final class NotifyMatcher {
             int year = Integer.parseInt(postedAt.substring(0, 4));
             String candidate = String.format(Locale.ROOT, "%04d-%02d-%02d", year, month, day);
             // 그 날짜가 알림 시각보다 미래면 작년 알림으로 본다(연말 사용, 새해 알림).
-            date = candidate.compareTo(date) > 0 ? String.format(Locale.ROOT, "%04d-%02d-%02d", year - 1, month, day) : candidate;
+            if (candidate.compareTo(date) > 0) {
+                year -= 1;
+                candidate = String.format(Locale.ROOT, "%04d-%02d-%02d", year, month, day);
+            }
+            if (isRealDate(year, month, day)) date = candidate;
         }
         Integer hour = number(group(m, "hour"));
         Integer minute = number(group(m, "minute"));
@@ -114,6 +131,6 @@ public final class NotifyMatcher {
             int min = minute != null && minute >= 0 && minute <= 59 ? minute : 0;
             time = String.format(Locale.ROOT, "%02d:%02d", hour, min);
         }
-        return new Match(kind, amount, clean(group(m, "counterparty")), clean(group(m, "memo")), date + "T" + time);
+        return new Match(kind, amount, clean(group(m, "counterparty"), MAX_COUNTERPARTY), clean(group(m, "memo"), MAX_MEMO), date + "T" + time);
     }
 }

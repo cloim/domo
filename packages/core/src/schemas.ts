@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isRealDateTime } from "./dates.ts";
 
 export const transactionKinds = ["expense", "income"] as const;
 export type TransactionKind = (typeof transactionKinds)[number];
@@ -11,7 +12,7 @@ export type MemberRole = (typeof memberRoles)[number];
 
 export const MAX_INSTALLMENT_MONTHS = 36;
 
-const localDateTime = z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/, "일시 형식은 YYYY-MM-DDTHH:mm 입니다.");
+const localDateTime = z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/, "일시 형식은 YYYY-MM-DDTHH:mm 입니다.").refine(isRealDateTime, "일시를 다시 확인해 주세요.");
 const name = z.string().trim().min(1, "이름을 입력해 주세요.").max(40);
 
 export const transactionInputSchema = z

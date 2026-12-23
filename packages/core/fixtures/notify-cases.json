@@ -81,6 +81,24 @@
       "expected": null
     },
     {
+      "name": "달력에 없는 날짜면 알림 받은 날을 쓴다",
+      "pattern": "(?<month>\\d{2})/(?<day>\\d{2}) (?<amount>[\\d,]+)원",
+      "kind": "expense",
+      "title": "알림",
+      "text": "02/31 1,000원",
+      "postedAt": "2026-10-20T10:00",
+      "expected": { "kind": "expense", "amount": 1000, "counterparty": null, "memo": null, "occurredAt": "2026-10-20T10:00" }
+    },
+    {
+      "name": "서버 상한을 넘는 금액이면 없음",
+      "pattern": "(?<amount>[\\d,]+)원",
+      "kind": "expense",
+      "title": "알림",
+      "text": "12345678901234567890123원",
+      "postedAt": "2026-10-20T10:00",
+      "expected": null
+    },
+    {
       "name": "금액이 0이면 없음",
       "pattern": "(?<amount>[\\d,]+)원",
       "kind": "expense",

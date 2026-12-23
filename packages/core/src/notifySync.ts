@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { transactionKinds } from "./schemas.ts";
-import { NOTIFY_MATCH_FIELDS } from "./notifyTemplate.ts";
+import { NOTIFY_MATCH_FIELDS, NOTIFY_MAX_AMOUNT } from "./notifyTemplate.ts";
 
 /** 기기별 알림 연동 설정. 기기와 서버가 같은 모양을 쓴다. */
 export const notifyTargetSchema = z.object({
@@ -35,7 +35,7 @@ export type NotifyDeviceConfig = z.infer<typeof notifyDeviceConfigSchema>;
 /** 알림을 받은 당시의 등록 값. 템플릿 변경과 이력 정리의 영향을 받지 않는다. */
 export const notifyPrefillSchema = z.object({
   kind: z.enum(transactionKinds),
-  amount: z.number().int().positive().max(99_999_999_999),
+  amount: z.number().int().positive().max(NOTIFY_MAX_AMOUNT),
   counterparty: z.string().max(500).nullable(),
   memo: z.string().max(4000).nullable(),
   occurredAt: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/),

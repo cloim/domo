@@ -25,6 +25,23 @@ export function parseDate(date: string): { year: number; month: number; day: num
   return { year: y, month: m, day: d };
 }
 
+/** 형식뿐 아니라 실제로 있는 날짜인지 확인한다(2026-02-31, 2026-13-01 등은 거절). */
+export function isRealDate(date: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  if (!m) return false;
+  const [year, month, day] = m.slice(1).map(Number) as [number, number, number];
+  return year >= 1 && month >= 1 && month <= 12 && day >= 1 && day <= daysInMonth(year, month);
+}
+
+export function isRealDateTime(value: string): boolean {
+  return /^.{10}T([01]\d|2[0-3]):[0-5]\d$/.test(value) && isRealDate(value.slice(0, 10));
+}
+
+/** 주소와 입력값의 YYYY-MM. 달력에 없는 달이면 null */
+export function parseYearMonth(value: string | null | undefined): YearMonth | null {
+  return /^20\d{2}-(0[1-9]|1[0-2])$/.test(value ?? "") ? (value as YearMonth) : null;
+}
+
 /** 월 단위로 더하고, 대상 월에 같은 날이 없으면 말일로 맞춘다(1/31 + 1개월 = 2/28). */
 export function addMonths(date: string, months: number): string {
   const { year, month, day } = parseDate(date);

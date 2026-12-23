@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  isRealDate,
+  isRealDateTime,
+  parseYearMonth,
   addMonths,
   canEditTransaction,
   computeStats,
@@ -64,6 +67,15 @@ describe("dates", () => {
     expect(addMonths("2028-01-31T09:30", 1)).toBe("2028-02-29T09:30");
     expect(addMonths("2026-11-15", 3)).toBe("2027-02-15");
   });
+  it("달력에 없는 날짜와 시각, 달을 거절한다", () => {
+    expect(isRealDate("2028-02-29")).toBe(true);
+    for (const bad of ["2026-02-29", "2026-02-31", "2026-13-01", "2026-00-10", "2026-1-1", "0000-01-01"]) expect(isRealDate(bad)).toBe(false);
+    expect(isRealDateTime("2026-10-20T23:59")).toBe(true);
+    for (const bad of ["2026-10-20T24:00", "2026-10-20T10:60", "2026-10-20 10:00", "2026-02-31T10:00"]) expect(isRealDateTime(bad)).toBe(false);
+    expect(parseYearMonth("2026-12")).toBe("2026-12");
+    for (const bad of ["2026-13", "abc", "", null, undefined]) expect(parseYearMonth(bad)).toBeNull();
+  });
+
   it("월 범위와 이동", () => {
     expect(monthRange("2026-02")).toEqual({ start: "2026-02-01", end: "2026-02-28" });
     expect(shiftMonth("2026-01", -1)).toBe("2025-12");

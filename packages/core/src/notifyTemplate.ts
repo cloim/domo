@@ -1,3 +1,4 @@
+import { isRealDate } from "./dates.ts";
 import type { TransactionKind } from "./schemas.ts";
 
 /** 기기에 저장하는 알림 템플릿. 안드로이드 매처(NotifyMatcher.java)와 같은 규칙을 쓴다. */
@@ -64,6 +65,9 @@ export interface NotifyMatch {
   occurredAt: string;
 }
 
+/** 서버의 알림 등록 값 상한(notifyPrefillSchema)과 같다. */
+export const NOTIFY_MAX_AMOUNT = 99_999_999_999;
+
 export const NOTIFY_GROUPS = ["amount", "counterparty", "memo", "month", "day", "hour", "minute"] as const;
 
 export function notificationBody(title: string, text: string): string {
@@ -96,22 +100,24 @@ export function applyNotifyTemplate(
 export function notifyMatchFromGroups(kind: TransactionKind, groups: Record<string, string | undefined> | undefined, postedAt: string): NotifyMatch | null {
   if (!groups) return null;
   const amount = Number((groups.amount ?? "").replace(/[^\d]/g, ""));
-  if (!amount) return null;
+  if (!amount || amount > NOTIFY_MAX_AMOUNT) return null;
 
-  const clean = (v: string | undefined) => v?.trim() || null;
+  const clean = (v: string | undefined, max: number) => v?.trim().slice(0, max) || null;
   let date = postedAt.slice(0, 10);
   const month = Number(groups.month);
   const day = Number(groups.day);
   if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
     const year = Number(postedAt.slice(0, 4));
-    date = `${year}-${pad(month)}-${pad(day)}`;
-    if (date > postedAt.slice(0, 10)) date = `${year - 1}-${pad(month)}-${pad(day)}`;
+    let candidate = `${year}-${pad(month)}-${pad(day)}`;
+    if (candidate > date) candidate = `${year - 1}-${pad(month)}-${pad(day)}`;
+    // 2월 31일처럼 없는 날짜면 알림 받은 날을 쓴다.
+    if (isRealDate(candidate)) date = candidate;
   }
   const hour = Number(groups.hour);
   const minute = Number(groups.minute);
   const time = groups.hour !== undefined && hour >= 0 && hour <= 23 ? `${pad(hour)}:${pad(minute >= 0 && minute <= 59 ? minute : 0)}` : postedAt.slice(11, 16);
 
-  return { kind, amount, counterparty: clean(groups.counterparty), memo: clean(groups.memo), occurredAt: `${date}T${time}` };
+  return { kind, amount, counterparty: clean(groups.counterparty, 500), memo: clean(groups.memo, 4000), occurredAt: `${date}T${time}` };
 }
 
 /** 정규식이 문법상 맞고 amount 그룹을 가졌는지 확인한다. 문제가 없으면 null */

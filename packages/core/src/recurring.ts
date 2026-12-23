@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { daysInMonth, parseDate, shiftMonth, toDateString, type YearMonth } from "./dates.ts";
 
-const yearMonth = z.string().regex(/^\d{4}-\d{2}$/, "종료월 형식은 YYYY-MM 입니다.");
+const yearMonth = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, "종료월 형식은 YYYY-MM 입니다.");
 
 export const recurringInputSchema = z.object({
   counterparty: z.string().trim().min(1, "지출처를 입력해 주세요.").max(60),
