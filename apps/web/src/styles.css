@@ -300,7 +300,7 @@ textarea.input { height: auto; min-height: 72px; padding: 10px 12px; resize: ver
 .ledger-inner { max-width: 760px; margin: 0 auto; padding: 0 var(--gutter) 120px; }
 /* 아래쪽은 탭 밑줄이 경계선 위에 겹쳐야 해서 여백을 두지 않는다. */
 .ledger-head { position: sticky; top: 0; z-index: 5; padding-top: 14px; background: var(--bg); }
-.month-switch { display: grid; grid-template-columns: 1fr auto auto auto 1fr; align-items: center; gap: 2px; width: 100%; }
+.month-switch { position: relative; display: grid; grid-template-columns: 1fr auto auto auto 1fr; align-items: center; gap: 2px; width: 100%; }
 .month-switch > .icon-btn:first-child { grid-column: 2; }
 .month-switch > .month-label { grid-column: 3; }
 .month-switch > .icon-btn { grid-column: 4; }
