@@ -13,6 +13,14 @@ services:
     volumes:
       - domo-pg:/var/lib/postgresql/data
       - ./docker/initdb:/docker-entrypoint-initdb.d:ro
+    # StackPad 개발 패드가 DB가 준비된 뒤 서버를 켜도록 알려 준다.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U domo -d domo"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+      start_interval: 1s
 
   app:
     build:
