@@ -9,6 +9,8 @@ const LARGE_CHUNK = /^assets\/(CardReconciliationPage|tiktok-provider)-/;
 const publicDir = fileURLToPath(new URL("./public", import.meta.url));
 
 export default defineConfig({
+  // Vite는 캐시 폴더마다 개발 서버를 하나만 허용한다. 에이전트용은 따로 두어 개발 화면과 함께 띄운다.
+  cacheDir: process.env.DOMO_AGENT_TEST_DB === "true" ? "node_modules/.vite-agent" : "node_modules/.vite",
   // 폰트는 글자 묶음별로 필요한 것만 받는다. CSS 안에 넣으면 모두 받게 된다.
   build: { assetsInlineLimit: (file) => (/\.woff2?$/.test(file) ? false : undefined) },
   plugins: [react(), {

@@ -39,9 +39,9 @@ pnpm docker:up                     # 운영 도커 컨테이너 기동
 - **운영 서비스**: 독립 Docker 컨테이너로 상시 구동 (`restart: unless-stopped`)
   - `Server`: Docker 컨테이너 `domo-app` (포트 `4300`, 웹 빌드 서빙 및 API 제공, `https://domo.cloimism.com` 연결)
   - DB는 독립 Docker 컨테이너(`domo-db`, 포트 5434)로 상시 구동
-- **개발 패드 (Domo Dev)**: StackPad `cloimism` 패드셋 (슬롯 1)
-  - `Server`: 개발 API 포트 `4310` (`pnpm dev`, `domo` DB 연결)
-  - `Web`: 개발 화면 포트 `5173` (`pnpm dev`, Vite HMR 지원 및 `http://localhost:5173`)
+- **개발 패드 (Domo Dev)**: StackPad `cloimism` 패드셋. 프론트엔드 변경은 이 패드를 켜고 `http://localhost:5173`에서 확인
+  - `Server`: 개발 API 포트 `4310` (`docker compose up -d db && pnpm dev:server`, 이 PC의 개발용 `domo` DB. 패드를 꺼도 DB는 계속 실행)
+  - `Web`: 개발 화면 포트 `5173` (`pnpm dev:web --strictPort`, 저장하면 바로 반영). 에이전트용 5174와 함께 띄울 수 있음
 
 ## 가족 가계부 개선
 
