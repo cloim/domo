@@ -5,6 +5,7 @@ import {
   nowLocalDateTime,
   splitInstallment,
   transactionInputSchema,
+  type MissedBenefit,
   type Transaction,
   type TransactionInput,
   type TransactionKind,
@@ -17,7 +18,9 @@ import { Sheet } from "../../components/Sheet.tsx";
 import { formatWon } from "../../lib/format.ts";
 import { useNumericInputMode } from "../../lib/useMedia.ts";
 import { api } from "../../lib/api.ts";
+import { anyBenefits } from "../../lib/benefits.ts";
 import { useDeleteTransaction, useSaveTransaction, type HouseholdData } from "../../lib/queries.ts";
+import { CardTip, MissedTip } from "./CardTip.tsx";
 
 /** 추천은 자주 쓴 순서다. 더 찾으려면 이름을 입력하므로 앞쪽만 그린다. */
 const MAX_SUGGESTIONS = 30;
@@ -44,6 +47,8 @@ export interface EntryFormProps {
   suggestions: Suggestion[];
   onDone: (saved: Transaction | null) => void | Promise<void>;
   onExclude?: () => Promise<void>;
+  /** 저장된 기록이 놓친 카드 혜택 */
+  missed?: MissedBenefit;
   /** 저장하지 않은 입력이 있는지 알린다. */
   onDirtyChange?: (dirty: boolean) => void;
 }
@@ -56,7 +61,7 @@ function readLastMethod() {
   }
 }
 
-export function EntryForm({ data, kind: initialKind, transaction, prefill = null, canEdit, suggestions, onDone, onExclude, onDirtyChange }: EntryFormProps) {
+export function EntryForm({ data, kind: initialKind, transaction, prefill = null, canEdit, suggestions, onDone, onExclude, missed, onDirtyChange }: EntryFormProps) {
   const dialog = useDialog();
   const save = useSaveTransaction();
   const remove = useDeleteTransaction();
@@ -487,6 +492,20 @@ export function EntryForm({ data, kind: initialKind, transaction, prefill = null
           </div>
         </fieldset>
       </div>
+
+      {transaction && missed && <MissedTip missed={missed} />}
+      {!transaction && kind === "expense" && amountNumber > 0 && (categoryId || counterparty.trim()) && anyBenefits(data) && (
+        <CardTip
+          payment={{ amount: amountNumber, counterparty, memo, categoryId: categoryId ?? "", occurredAt }}
+          method={method}
+          paid={!!prefill}
+          onPick={(id) => {
+            methodTouched.current = true;
+            setPaymentMethodId(id);
+            if (!allowsInstallment(activeMethods.find((m) => m.id === id))) setInstallmentMonths(1);
+          }}
+        />
+      )}
 
       {canEdit && (
         <div className="entry-form-foot">

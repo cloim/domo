@@ -1,0 +1,72 @@
+/* 카드 혜택 화면과 지출수단의 혜택 탭 */
+.benefits-page { display: flex; flex-direction: column; gap: var(--section-gap); }
+.benefits-page > section { flex: none; }
+.benefits-page .month-switch { max-width: 400px; margin: 0 auto; }
+.benefit-inputs { display: grid; grid-template-columns: 1.4fr 1fr; gap: 10px; margin-bottom: var(--field-gap); }
+.benefit-category { margin: 0 0 var(--field-gap); color: var(--ink-2); font-size: 14px; }
+.benefit-category button { min-height: 32px; margin-left: 6px; color: var(--accent); font-weight: 600; }
+.benefit-category button:hover { text-decoration: underline; }
+.benefit-category-pick { margin-bottom: var(--field-gap); }
+.benefit-check { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; color: var(--ink-2); font-size: 14px; cursor: pointer; }
+.benefit-check input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
+.benefit-empty { margin: 0; padding: 24px 0; color: var(--ink-2); font-size: 14px; text-align: center; word-break: keep-all; }
+
+.benefit-rank, .benefit-list, .benefit-card ul { margin: 0; padding: 0; list-style: none; }
+.benefit-rank li, .benefit-list li > * { display: flex; align-items: center; gap: 12px; min-height: 60px; padding: 10px 0; }
+.benefit-rank li + li, .benefit-list li + li { border-top: 1px solid var(--line); }
+.benefit-list a { color: inherit; text-decoration: none; }
+.benefit-list a:hover { background: var(--hover); }
+.benefit-list svg { flex: none; color: var(--ink-3); }
+.benefit-main { display: grid; flex: 1; gap: 2px; min-width: 0; overflow-wrap: anywhere; word-break: keep-all; }
+.benefit-main small { color: var(--ink-2); font-size: 13px; }
+.benefit-main .badge { margin-left: 4px; vertical-align: 1px; }
+.benefit-amount { flex: none; text-align: right; }
+.benefit-amount.is-zero { color: var(--ink-3); font-weight: 500; }
+.benefit-amount small { display: block; color: var(--ink-3); font-size: 12px; font-weight: 500; }
+
+.benefit-summary { display: grid; grid-template-columns: 1fr 1fr; margin: 16px 0 0; border-block: 1px solid var(--line-strong); }
+.benefit-summary > div { padding: 18px 0; }
+.benefit-summary > div + div { padding-left: var(--panel-pad); border-left: 1px solid var(--line); }
+.benefit-summary dt { color: var(--ink-2); font-size: 14px; }
+.benefit-summary dd { margin: 4px 0 0; font-family: var(--font-display); font-size: clamp(24px, 5vw, 34px); font-weight: 600; letter-spacing: -0.03em; line-height: 1.2; }
+.benefit-summary dd small { margin-left: 3px; font-family: var(--font-body); font-size: 15px; }
+.benefit-summary .is-missed dd { color: var(--accent); }
+.benefit-basis { margin: 10px 0 16px; word-break: keep-all; }
+.benefit-unregistered { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin-bottom: 16px; padding: 12px 14px; border-radius: var(--radius-sm); background: var(--sunken); color: var(--ink-2); font-size: 13px; }
+.benefit-unregistered a { color: var(--accent); font-weight: 600; }
+.benefit-more { margin-top: 12px; }
+.panel h2.benefit-subhead { margin-top: var(--section-gap); }
+
+.benefit-card { padding: 14px 0; }
+.benefit-card + .benefit-card { border-top: 1px solid var(--line); }
+.benefit-card header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.benefit-card header a { font-weight: 700; text-decoration: none; }
+.benefit-card header a:hover { text-decoration: underline; }
+.benefit-card header small { color: var(--ink-3); font-weight: 500; }
+.benefit-card progress { display: block; width: 100%; height: 6px; margin-top: 10px; border: 0; border-radius: 3px; accent-color: var(--accent); }
+.benefit-card progress::-webkit-progress-bar { background: var(--sunken); border-radius: 3px; }
+.benefit-card progress::-webkit-progress-value { background: var(--accent); border-radius: 3px; }
+.benefit-card p { margin: 8px 0 0; color: var(--ink-2); font-size: 13px; }
+.benefit-card ul { margin-top: 8px; }
+.benefit-card li { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; font-size: 13px; }
+.benefit-card li > :first-child { min-width: 0; overflow-wrap: anywhere; }
+.benefit-card li > :last-child { flex: none; color: var(--ink-2); }
+
+/* 혜택 편집 */
+.benefit-editor { display: flex; flex-direction: column; gap: var(--field-gap); max-width: 720px; }
+.benefit-editor > * { min-width: 0; }
+.benefit-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.benefit-box { border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.benefit-box > summary { display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 8px 14px; cursor: pointer; list-style: none; }
+.benefit-box > summary::-webkit-details-marker { display: none; }
+.benefit-box > summary > svg { flex: none; color: var(--ink-3); transition: transform 0.15s; }
+.benefit-box[open] > summary > svg { transform: rotate(90deg); }
+.benefit-box > summary > span { flex: 1; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.benefit-box > summary > small { flex: none; color: var(--ink-2); font-size: 13px; }
+.benefit-box-body { display: flex; flex-direction: column; gap: var(--field-gap); padding: 4px 14px 14px; }
+.benefit-tier { display: grid; grid-template-columns: 1.2fr 0.8fr 1fr 40px; align-items: end; gap: 8px; }
+.benefit-tier.is-cap { grid-template-columns: 1fr 1fr 40px; }
+.benefit-tier + .benefit-tier .field-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.benefit-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.benefit-chips button { display: inline-flex; align-items: center; gap: 4px; min-height: 32px; padding: 0 10px; border-radius: 16px; background: var(--sunken); color: var(--ink-2); font-size: 13px; }
+.benefit-chips button:hover { color: var(--ink); }

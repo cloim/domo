@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import Fastify, { type FastifyInstance } from "fastify";
 import { SignJWT } from "jose";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { buildApp } from "./app.ts";
 import type { Config } from "./config.ts";
 import { createDb, runMigrations } from "./db/client.ts";
@@ -208,6 +208,29 @@ describe("카드 월 목표", () => {
     await owner("PUT", `/api/payment-methods/${method.id}`, cardInput({ monthlyTargetAmount: null, targetExcludedCounterparties: [] }));
     expect((await check(200000)).json()).toEqual({ message: null });
   });
+
+  it("카드 혜택을 저장하고, 혜택을 모르는 이전 앱이 저장해도 지우지 않는다", async () => {
+    const owner = await login("benefit@test.com", "혜택 사용자");
+    await owner("POST", "/api/households", { name: "혜택 검증" });
+    const base = (await owner("GET", "/api/household")).json();
+    expect(base.paymentMethods[0].benefits).toBeNull();
+    const food = base.categories.find((c: { name: string }) => c.name === "식비");
+    const rule = {
+      id: randomUUID(), name: "식비 할인", kind: "discount", unit: "percent", all: false, categoryIds: [food.id], keywords: [], excludeKeywords: [], days: "all",
+      minAmount: null, maxPerUse: null, dailyCount: null, monthlyCount: null, tiers: [{ minSpend: 300000, value: 1.5, monthlyCap: 10000 }], note: null,
+    };
+    const benefits = { rules: [rule], totalCaps: [], excludedCategoryIds: [], excludedKeywords: ["상품권"], excludeBenefited: false };
+    const { id } = (await owner("POST", "/api/payment-methods", cardInput({ benefits }))).json();
+    const saved = async () => (await owner("GET", "/api/household")).json().paymentMethods.find((m: { id: string }) => m.id === id).benefits;
+    expect(await saved()).toEqual(benefits);
+    expect((await owner("PUT", `/api/payment-methods/${id}`, cardInput({ name: "이전 앱" }))).statusCode).toBe(200);
+    expect(await saved()).toEqual(benefits);
+    const invalid = await owner("PUT", `/api/payment-methods/${id}`, cardInput({ benefits: { ...benefits, rules: [{ ...rule, categoryIds: [] }] } }));
+    expect(invalid.statusCode).toBe(400);
+    expect(invalid.json().message).toContain("대상 분류나 가맹점");
+    expect((await owner("PUT", `/api/payment-methods/${id}`, cardInput({ benefits: null }))).statusCode).toBe(200);
+    expect(await saved()).toBeNull();
+  });
 });
 
 describe("고정지출", () => {
@@ -338,6 +361,54 @@ describe("AI 설정과 알림 분석", () => {
     await user("PUT", "/api/ai/settings", { ...openai, key: null });
     expect((await user("GET", "/api/ai/settings")).json().hasKey).toBe(false);
     expect((await user("POST", "/api/ai/models", {})).statusCode).toBe(400);
+    await mock.close();
+  });
+});
+
+describe("카드 혜택 안내문 분석", () => {
+  it("가계 분류 이름을 알려 주고 받은 혜택을 저장할 수 있는 형식으로 바꾼다", async () => {
+    let answer: unknown;
+    let body: { max_tokens: number; messages: { content: string }[] } | undefined;
+    const mock = Fastify();
+    mock.post("/v1/chat/completions", async (req) => ((body = req.body as typeof body), { choices: [{ message: { content: JSON.stringify(answer) } }] }));
+    await mock.listen({ port: 0, host: "127.0.0.1" });
+    const config = { provider: "custom", baseUrl: `http://127.0.0.1:${(mock.server.address() as { port: number }).port}/v1`, model: "m" };
+    const user = await login("benefit-ai@test.com", "혜택 분석");
+    const ask = (text = "외식 업종 10% 할인, 전월 실적 30만원 이상 월 1만원 한도") => user("POST", "/api/ai/card-benefits", { config, key: "k", cardName: "테스트 카드", text });
+    expect((await ask()).statusCode).toBe(403);
+    await user("POST", "/api/households", { name: "혜택 분석 가계" });
+
+    answer = { rules: [{ name: "외식 할인", kind: "discount", unit: "percent", all: false, categories: ["식비 > 외식"], tiers: [{ minSpend: 300000, value: 10, monthlyCap: 10000 }] }] };
+    const res = await ask();
+    expect(res.statusCode).toBe(200);
+    const eatingOut = (await user("GET", "/api/household")).json().categories.find((c: { name: string }) => c.name === "외식");
+    expect(res.json()).toMatchObject({ skipped: [], benefits: { rules: [{ name: "외식 할인", categoryIds: [eatingOut.id], tiers: [{ minSpend: 300000, value: 10, monthlyCap: 10000 }] }] } });
+    expect(body).toMatchObject({ max_tokens: 8192 });
+    expect(body!.messages[1]!.content).toContain("식비 > 외식");
+    // 받은 초안은 그대로 저장할 수 있어야 한다.
+    expect((await user("POST", "/api/payment-methods", cardInput({ benefits: res.json().benefits }))).statusCode).toBe(200);
+
+    answer = { rules: [] };
+    expect((await ask()).statusCode).toBe(422);
+    answer = { hello: "world" };
+    expect((await ask()).statusCode).toBe(502);
+    expect((await ask("짧음")).statusCode).toBe(400);
+
+    // 카드고릴라 주소는 카드 번호만 뽑아 정해진 주소에서 안내문을 받고, 다른 주소는 열지 않는다.
+    answer = { rules: [{ name: "외식 할인", unit: "percent", categories: ["식비 > 외식"], tiers: [{ value: 10 }] }] };
+    const info = "<p>음식점 10% 할인</p><p>월 1만원 한도</p>";
+    const fetched = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) =>
+      String(url).endsWith("/458") ? Response.json({ name: "굿데이", corp: { name: "KB국민카드" }, key_benefit: [{ title: "푸드", info }] }) : new Response("{}", { status: String(url).endsWith("/404") ? 404 : 500 }));
+    const page = (id: string) => `https://m.card-gorilla.com/card/detail/${id}`;
+    expect((await ask(page("458"))).json()).toMatchObject({ source: "굿데이 (KB국민카드)", packages: [], benefits: { rules: [{ name: "외식 할인" }] } });
+    expect(fetched.mock.calls.map(([url]) => url)).toEqual(["https://api.card-gorilla.com:8080/v1/cards/458"]);
+    expect(body!.messages[1]!.content).toContain("음식점 10% 할인\n월 1만원 한도");
+    expect(body!.messages[1]!.content).not.toContain("테스트 카드");
+    expect([(await ask(page("404"))).statusCode, (await ask(page("500"))).statusCode]).toEqual([404, 502]);
+    fetched.mockClear();
+    expect((await ask("https://example.com/card/detail/458")).statusCode).toBe(400);
+    expect(fetched).not.toHaveBeenCalled();
+    fetched.mockRestore();
     await mock.close();
   });
 });

@@ -1,4 +1,5 @@
 import { addMonths, type DateRange, isWithin } from "./dates.ts";
+import type { CardBenefits } from "./benefits.ts";
 import type { CardKind, MemberRole, PaymentMethodType, TransactionKind } from "./schemas.ts";
 
 export interface Transaction {
@@ -45,6 +46,8 @@ export interface PaymentMethod {
   holderName: string | null;
   monthlyTargetAmount?: number | null;
   targetExcludedCounterparties?: string[];
+  /** 카드 혜택. 아직 등록하지 않았으면 null */
+  benefits?: CardBenefits | null;
 }
 
 /** 신용카드만 할부를 받는다. */

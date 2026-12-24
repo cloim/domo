@@ -8,15 +8,17 @@ import {
   summarizeEntries,
   isCheckCardPayment,
   type LedgerEntry,
+  type MissedBenefit,
   type Transaction,
   type TransactionKind,
   type YearMonth,
 } from "@domo/core";
-import { Banknote, CreditCard, NotebookPen, Plus, Search, X } from "lucide-react";
+import { BadgePercent, Banknote, CreditCard, NotebookPen, Plus, Search, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { useLocation, useNavigate, useOutletContext, useSearchParams } from "react-router";
+import { Link, useLocation, useNavigate, useOutletContext, useSearchParams } from "react-router";
 import { TopBar } from "../../components/AppShell.tsx";
 import { MonthSwitch } from "../../components/MonthSwitch.tsx";
+import { useBenefitReport } from "../../lib/benefits.ts";
 import { formatTime, formatWon, isWeekend, weekdayOf } from "../../lib/format.ts";
 import { useHousehold, useTransactions, useSuggestions, type HouseholdData, type Me } from "../../lib/queries.ts";
 import { useMedia, WIDE_EDITOR } from "../../lib/useMedia.ts";
@@ -77,6 +79,8 @@ export function RecordsPage() {
 
   const entries = useMemo(() => expandEntries(txs.data ?? [], range), [txs.data, range]);
   const totals = useMemo(() => summarizeEntries(entries, household.data ?? { categories: [], paymentMethods: [] }), [entries, household.data]);
+  const { report } = useBenefitReport(month);
+  const missed = useMemo(() => new Map(report?.missed.map((m) => [m.transaction.id, m])), [report]);
   const day = params.get("day");
   const groups = useMemo(() => groupByDay(entries.filter((e) => e.transaction.kind === kind && (!day || e.occurredAt.slice(0, 10) === day))), [entries, kind, day]);
   const suggestions = useMemo<Suggestion[]>(() => {
@@ -166,7 +170,7 @@ export function RecordsPage() {
   const data = household.data;
   const canEdit = (t: Transaction | null) => !t || !data || canEditTransaction({ memberId: data.me.memberId, role: data.me.role }, t);
   const form = data && (
-    <EntryForm data={data} kind={kind} transaction={selected} prefill={selected ? null : prefill} canEdit={canEdit(selected)} suggestions={suggestions} onDone={onDone} onExclude={pendingItem && !selected ? excludePending : undefined} />
+    <EntryForm data={data} kind={kind} transaction={selected} prefill={selected ? null : prefill} canEdit={canEdit(selected)} suggestions={suggestions} onDone={onDone} onExclude={pendingItem && !selected ? excludePending : undefined} missed={missed.get(selected?.id ?? "")} />
   );
   const formTitle = selected ? (canEdit(selected) ? "기록 수정" : "기록 보기") : pendingItem ? "대기 알림 등록" : "새 기록";
 
@@ -205,6 +209,7 @@ export function RecordsPage() {
                   {txs.isPending || !data ? <span className="skeleton" style={{ height: 28, width: "100%" }} /> : <>
                     <span>실지출 <strong className="num">{formatWon(totals.realExpense)}원</strong></span>
                     <span>월 잔액 <strong className="num">{formatWon(totals.balance)}원</strong></span>
+                    {!!report?.missedTotal && <Link to={`/benefits?m=${month}`}>놓친 혜택 <strong className="num">{formatWon(report.missedTotal)}원</strong></Link>}
                   </>}
                 </div>
                 {data && txs.data && <RecordBudgets month={month} transactions={txs.data} household={data} />}
@@ -241,7 +246,7 @@ export function RecordsPage() {
                     </div>
                     <div className="day-body">
                       {g.entries.map((e) => (
-                        <EntryRow key={e.key} entry={e} data={data} current={e.transaction.id === selectedId} flash={e.transaction.id === flashId} onOpen={() => openEntry(e.transaction.id)} />
+                        <EntryRow key={e.key} entry={e} data={data} missed={missed.get(e.transaction.id)} current={e.transaction.id === selectedId} flash={e.transaction.id === flashId} onOpen={() => openEntry(e.transaction.id)} />
                       ))}
                       {g.entries.length > 1 && (
                         <div className="day-total num">
@@ -276,13 +281,13 @@ export function RecordsPage() {
       <button type="button" className="fab" aria-label="기록 추가" onClick={() => openEntry(null)}>
         <Plus size={28} aria-hidden="true" />
       </button>
-      {data && <EntrySheet open={!wide && sheetOpen} title={formTitle} onClose={() => setSheetOpen(false)} data={data} kind={kind} transaction={selected} prefill={selected ? null : prefill} canEdit={canEdit(selected)} suggestions={suggestions} onDone={onDone} onExclude={pendingItem && !selected ? excludePending : undefined} />}
+      {data && <EntrySheet open={!wide && sheetOpen} title={formTitle} onClose={() => setSheetOpen(false)} data={data} kind={kind} transaction={selected} prefill={selected ? null : prefill} canEdit={canEdit(selected)} suggestions={suggestions} onDone={onDone} onExclude={pendingItem && !selected ? excludePending : undefined} missed={missed.get(selected?.id ?? "")} />}
       {settlementOpen && <CardSettlementDialog key={month} month={month} onClose={() => setSettlementOpen(false)} />}
     </>
   );
 }
 
-function EntryRow({ entry, data, current, flash, onOpen }: { entry: LedgerEntry; data: HouseholdData; current: boolean; flash: boolean; onOpen: () => void }) {
+function EntryRow({ entry, data, missed, current, flash, onOpen }: { entry: LedgerEntry; data: HouseholdData; missed: MissedBenefit | undefined; current: boolean; flash: boolean; onOpen: () => void }) {
   const t = entry.transaction;
   const category = data.categories.find((c) => c.id === t.categoryId);
   const member = data.members.find((m) => m.id === t.memberId);
@@ -304,6 +309,7 @@ function EntryRow({ entry, data, current, flash, onOpen }: { entry: LedgerEntry;
           <span className="sep" aria-hidden="true" />
           <span>{method ? method.name : formatTime(entry.occurredAt)}</span>
         </span>
+        {missed && <span className="entry-missed num"><BadgePercent size={14} aria-hidden="true" />{missed.better.name} 썼다면 +{formatWon(missed.gain)}원</span>}
       </span>
       <span className={`entry-amount num ${t.kind}`}>
         {t.kind === "income" ? "+" : ""}

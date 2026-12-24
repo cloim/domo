@@ -19,6 +19,7 @@ import logoUrl from "./assets/logo.svg";
 const SettingsPage = lazy(() => import("./pages/settings/SettingsPage.tsx").then((m) => ({ default: m.SettingsPage })));
 const StatsPage = lazy(() => import("./pages/stats/StatsPage.tsx").then((m) => ({ default: m.StatsPage })));
 const PlanPage = lazy(() => import("./pages/stats/PlanPage.tsx").then((m) => ({ default: m.PlanPage })));
+const BenefitsPage = lazy(() => import("./pages/benefits/BenefitsPage.tsx").then((m) => ({ default: m.BenefitsPage })));
 const SearchPage = lazy(() => import("./pages/records/SearchPage.tsx").then((m) => ({ default: m.SearchPage })));
 const CardReconciliationPage = lazy(() => import("./pages/records/CardReconciliationPage.tsx").then((m) => ({ default: m.CardReconciliationPage })));
 
@@ -138,6 +139,7 @@ function SignedIn() {
         <Route path="/card-reconciliation" element={<CardReconciliationPage />} />
         <Route path="/stats" element={<StatsPage />} />
         <Route path="/plan" element={<PlanPage />} />
+        <Route path="/benefits" element={<BenefitsPage />} />
         <Route path="/search" element={<SearchPage />} />
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="/settings/:section" element={<SettingsPage />} />

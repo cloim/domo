@@ -18,6 +18,7 @@ import { DndSortableList } from "../../components/SortableList.tsx";
 import { api } from "../../lib/api.ts";
 import { dayLabel, dayOptionLabel, formatShortDate, formatWon } from "../../lib/format.ts";
 import { useHousehold, useHouseholdMutation, type HouseholdData } from "../../lib/queries.ts";
+import { BenefitsEditor } from "./BenefitsEditor.tsx";
 import { useCardBills } from "../../lib/useCardBills.ts";
 import { MD_TWO_PANE, useMedia, useNumericInputMode } from "../../lib/useMedia.ts";
 
@@ -56,6 +57,7 @@ export function PaymentMethodsSection() {
     const next = new URLSearchParams(params);
     if (id) next.set("id", id);
     else next.delete("id");
+    next.delete("tab");
     setParams(next, { replace: !twoPane && !id });
   };
 
@@ -89,7 +91,7 @@ export function PaymentMethodsSection() {
 
       <section className="md-detail" aria-label="지출수단 상세">
         {selectedId === NEW || selected ? (
-          <MethodEditor key={selectedId} data={data!} method={selected} bill={selected ? bills.get(selected.id) : undefined} onBack={() => select(null)} onSaved={select} />
+          <MethodEditor key={selectedId} data={data!} initialTab={params.get("tab") === "benefits" ? "benefits" : "basic"} method={selected} bill={selected ? bills.get(selected.id) : undefined} onBack={() => select(null)} onSaved={select} />
         ) : (
           <div className="md-empty">지출수단을 골라 주세요.</div>
         )}
@@ -136,7 +138,7 @@ type Draft = Omit<PaymentMethodInput, "cycleStartOffset" | "cycleStartDay" | "cy
 
 function toDraft(m: PaymentMethod | null): Draft {
   if (!m) {
-    return { type: "card", name: "", active: true, issuer: CARD_ISSUERS[0]!, cardKind: "credit", last4: null, holderMemberId: null, holderName: null, monthlyTargetAmount: null, targetExcludedCounterparties: [], billing: true, ...DEFAULT_CARD_BILLING };
+    return { type: "card", name: "", active: true, issuer: CARD_ISSUERS[0]!, cardKind: "credit", last4: null, holderMemberId: null, holderName: null, monthlyTargetAmount: null, targetExcludedCounterparties: [], benefits: null, billing: true, ...DEFAULT_CARD_BILLING };
   }
   return {
     type: m.type,
@@ -149,6 +151,7 @@ function toDraft(m: PaymentMethod | null): Draft {
     holderName: m.holderName,
     monthlyTargetAmount: m.monthlyTargetAmount ?? null,
     targetExcludedCounterparties: m.targetExcludedCounterparties ?? [],
+    benefits: m.benefits ?? null,
     billing: m.paymentDay !== null,
     cycleStartOffset: m.cycleStartOffset ?? DEFAULT_CARD_BILLING.cycleStartOffset,
     cycleStartDay: m.cycleStartDay ?? DEFAULT_CARD_BILLING.cycleStartDay,
@@ -172,7 +175,15 @@ function toInput({ billing, ...d }: Draft): PaymentMethodInput {
   };
 }
 
+type Tab = "basic" | "target" | "benefits";
+const TABS: { id: Tab; label: string }[] = [
+  { id: "basic", label: "기본 정보" },
+  { id: "target", label: "월 목표" },
+  { id: "benefits", label: "혜택" },
+];
+
 interface EditorProps {
+  initialTab: Tab;
   data: HouseholdData;
   method: PaymentMethod | null;
   bill?: CardBill;
@@ -180,12 +191,14 @@ interface EditorProps {
   onSaved: (id: string) => void;
 }
 
-function MethodEditor({ data, method, bill, onBack, onSaved }: EditorProps) {
+function MethodEditor({ initialTab, data, method, bill, onBack, onSaved }: EditorProps) {
   const dialog = useDialog();
   const [draft, setDraft] = useState<Draft>(() => toDraft(method));
   const [dirty, setDirty] = useState(false);
   const numericMode = useNumericInputMode();
-  const [tab, setTab] = useState<"basic" | "target">("basic");
+  const [tab, setTab] = useState<Tab>(initialTab);
+  /** 서버의 새 값으로 다시 채울 때 혜택 입력칸도 새로 만든다. */
+  const [benefitsVersion, setBenefitsVersion] = useState(0);
   const [excludedText, setExcludedText] = useState(() => (method?.targetExcludedCounterparties ?? []).join("\n"));
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [customIssuer, setCustomIssuer] = useState(() => !!method?.issuer && !CARD_ISSUERS.includes(method.issuer));
@@ -198,6 +211,7 @@ function MethodEditor({ data, method, bill, onBack, onSaved }: EditorProps) {
   useEffect(() => {
     if (dirty) return;
     setDraft(toDraft(method));
+    setBenefitsVersion((v) => v + 1);
     setExcludedText((method?.targetExcludedCounterparties ?? []).join("\n"));
     setCustomIssuer(!!method?.issuer && !CARD_ISSUERS.includes(method.issuer));
     setCustomHolder(!!method?.holderName);
@@ -220,7 +234,7 @@ function MethodEditor({ data, method, bill, onBack, onSaved }: EditorProps) {
       const next: Record<string, string> = {};
       for (const issue of parsed.error.issues) next[String(issue.path[0])] ??= issue.message;
       setErrors(next);
-      setTab(next.monthlyTargetAmount || next.targetExcludedCounterparties ? "target" : "basic");
+      setTab(next.monthlyTargetAmount || next.targetExcludedCounterparties ? "target" : Object.keys(next).every((k) => k === "benefits") ? "benefits" : "basic");
       return;
     }
     setErrors({});
@@ -267,15 +281,22 @@ function MethodEditor({ data, method, bill, onBack, onSaved }: EditorProps) {
         <div className="segmented" role="tablist" aria-label="지출수단 설정" style={{ margin: "12px var(--gutter)", alignSelf: "flex-start" }} onKeyDown={(e) => {
           if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
           e.preventDefault();
-          const next = e.key === "Home" ? "basic" : e.key === "End" ? "target" : tab === "basic" ? "target" : "basic";
+          const at = TABS.findIndex((t) => t.id === tab);
+          const next = TABS.at(e.key === "Home" ? 0 : e.key === "End" ? -1 : e.key === "ArrowLeft" ? at - 1 : (at + 1) % TABS.length)!.id;
           setTab(next);
           e.currentTarget.querySelector<HTMLButtonElement>(`#pm-${next}-tab`)?.focus();
         }}>
-          <button id="pm-basic-tab" type="button" role="tab" aria-selected={tab === "basic"} tabIndex={tab === "basic" ? 0 : -1} aria-controls="pm-basic-panel" onClick={() => setTab("basic")}>기본 정보</button>
-          <button id="pm-target-tab" type="button" role="tab" aria-selected={tab === "target"} tabIndex={tab === "target" ? 0 : -1} aria-controls="pm-target-panel" onClick={() => setTab("target")}>월 목표</button>
+          {TABS.map(({ id, label }) => (
+            <button key={id} id={`pm-${id}-tab`} type="button" role="tab" aria-selected={tab === id} tabIndex={tab === id ? 0 : -1} aria-controls={`pm-${id}-panel`} onClick={() => setTab(id)}>{label}</button>
+          ))}
         </div>
       )}
       <div className="md-detail-body md-detail-body-fill">
+        {isCard && tab === "benefits" && (
+          <div id="pm-benefits-panel" role="tabpanel" aria-labelledby="pm-benefits-tab">
+            <BenefitsEditor key={benefitsVersion} value={draft.benefits ?? null} cardName={paymentMethodLabel(draft)} categories={data.categories} error={errors.benefits} onChange={(benefits) => set("benefits", benefits)} />
+          </div>
+        )}
         {isCard && tab === "target" && (
           <div id="pm-target-panel" style={{ display: "flex", flexDirection: "column", gap: "var(--field-gap)" }} role="tabpanel" aria-labelledby="pm-target-tab">
             <div className="field">

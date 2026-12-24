@@ -1,4 +1,4 @@
-import { CalendarDays, ChartPie, ChevronRight, ClipboardCheck, LogOut, NotebookPen, Settings } from "lucide-react";
+import { BadgePercent, CalendarDays, ChartPie, ChevronRight, ClipboardCheck, LogOut, NotebookPen, Settings } from "lucide-react";
 import { Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router";
 import { signOut } from "../lib/auth.ts";
@@ -12,6 +12,7 @@ import { widgetSupported } from "../lib/widget.ts";
 const NAV: { to: string; label: string; icon: typeof Settings; sideOnly?: boolean }[] = [
   { to: "/records", label: "입출기록", icon: NotebookPen },
   { to: "/plan", label: "생활비 계획", icon: CalendarDays },
+  { to: "/benefits", label: "카드 혜택", icon: BadgePercent },
   // 넓은 표로 대조하는 화면이라 PC 사이드바에만 둔다.
   { to: "/card-reconciliation", label: "카드내역 대사", icon: ClipboardCheck, sideOnly: true },
   { to: "/stats", label: "통계", icon: ChartPie },

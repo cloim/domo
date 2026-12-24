@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { cardBenefitsSchema } from "./benefits.ts";
 import { isRealDateTime } from "./dates.ts";
 
 export const transactionKinds = ["expense", "income"] as const;
@@ -62,6 +63,8 @@ export const paymentMethodInputSchema = z
     holderName: z.string().trim().max(30).nullable(),
     monthlyTargetAmount: z.number().int().positive("월 목표 금액은 0보다 커야 합니다.").max(10_000_000_000).nullable().optional(),
     targetExcludedCounterparties: z.array(z.string().trim().min(1).max(60)).max(100).optional(),
+    // 혜택을 모르는 이전 버전 앱은 보내지 않는다. 그때는 저장된 값을 그대로 둔다.
+    benefits: cardBenefitsSchema.nullable().optional(),
   })
   .superRefine((v, ctx) => {
     if (v.type === "cash") {

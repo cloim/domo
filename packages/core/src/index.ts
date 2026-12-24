@@ -14,3 +14,5 @@ export * from "./notifySync.ts";
 export * from "./insights.ts";
 export * from "./id.ts";
 export * from "./categorize.ts";
+export * from "./benefits.ts";
+export * from "./card-gorilla.ts";

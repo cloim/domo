@@ -329,6 +329,7 @@ export async function ledgerRoutes(app: FastifyInstance, { db }: { db: Db }) {
       holderName: card ? input.holderName || null : null,
       monthlyTargetAmount: card ? input.monthlyTargetAmount : null,
       targetExcludedCounterparties: card ? input.targetExcludedCounterparties : [],
+      benefits: card ? input.benefits : null,
     };
   }
 

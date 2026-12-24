@@ -1,10 +1,16 @@
 import {
   aiAnalyzeSchema,
+  aiCardBenefitsSchema,
   aiConfigSchema,
   aiFormatOf,
   aiProviderOf,
   aiRequestSchema,
   aiSettingsInputSchema,
+  CARD_BENEFITS_PROMPT,
+  cardBenefitsFromAi,
+  cardGorillaId,
+  categoryPath,
+  generateId,
   notificationMatchText,
   NOTIFY_ANALYSIS_PROMPT,
   notifyAnalysisSchema,
@@ -16,10 +22,11 @@ import {
 import { and, eq, ne } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { requestAiProvider } from "../ai-provider-http.ts";
+import { fetchCardGorilla } from "../card-gorilla.ts";
 import type { Config } from "../config.ts";
 import type { Db } from "../db/client.ts";
-import { userAiSettings } from "../db/schema.ts";
-import { HttpError, parse, userIdOf } from "../http.ts";
+import { categories, userAiSettings } from "../db/schema.ts";
+import { HttpError, parse, requireMember, userIdOf } from "../http.ts";
 import { assertPublicHttps } from "../netguard.ts";
 import { matchNotifyPattern } from "../notify-pattern-worker.ts";
 import { decryptSecret, encryptSecret } from "../secret.ts";
@@ -65,7 +72,7 @@ async function send(url: string, headers: Record<string, string>, body: unknown,
 }
 
 /** 시스템 지시와 사용자 글 한 건을 보내고 모델의 답 글을 받는다. */
-export async function completeText(config: AiConfig, key: string, system: string, user: string, allowPrivate = false): Promise<string> {
+export async function completeText(config: AiConfig, key: string, system: string, user: string, allowPrivate = false, maxTokens = 2000): Promise<string> {
   if (!config.model) throw new HttpError(400, "모델을 입력하거나 골라 주세요.");
   if (aiFormatOf(config.provider) === "gemini") {
     const data = await send(
@@ -92,7 +99,7 @@ export async function completeText(config: AiConfig, key: string, system: string
     { authorization: `Bearer ${key}` },
     {
       model: config.model,
-      max_tokens: tuning?.maxTokens ?? 2000,
+      max_tokens: Math.max(tuning?.maxTokens ?? 0, maxTokens),
       ...tuning?.extra,
       messages: [
         { role: "system", content: system },
@@ -216,5 +223,30 @@ export async function aiRoutes(app: FastifyInstance, { db, config }: { db: Db; c
     const match = notifyMatchFromGroups(parsed.data.kind, groups, sample.postedAt);
     const problem = invalid ? `AI가 만든 정규식을 쓸 수 없습니다. ${invalid}` : match ? null : "AI가 만든 정규식이 이 알림에 맞지 않습니다. 다시 분석하거나 직접 고쳐 주세요.";
     return { suggestion: parsed.data, match, problem, elapsedMs: Date.now() - started };
+  }));
+
+  /** 카드고릴라 주소나 붙여 넣은 카드 안내문을 혜택 규칙 초안으로 바꾼다. 저장은 사용자가 확인한 뒤 화면에서 한다. */
+  app.post("/api/ai/card-benefits", { config: AI_LIMIT }, async (req) => withAiSlot(userIdOf(req), async () => {
+    const body = parse(aiCardBenefitsSchema, req.body);
+    const me = await requireMember(db, req);
+    const { cfg, key } = await resolve(userIdOf(req), body);
+    // 긴 글에 섞인 주소는 안내문의 일부로 본다.
+    const gorillaId = body.text.length <= 500 ? cardGorillaId(body.text) : null;
+    if (!gorillaId && /^https?:\/\/\S+$/i.test(body.text)) throw new HttpError(400, "카드고릴라의 카드 상세 주소만 읽을 수 있습니다. 다른 사이트는 혜택 안내문을 복사해 붙여 넣어 주세요.");
+    const card = gorillaId ? await fetchCardGorilla(gorillaId) : null;
+    const cats = (await db.select().from(categories).where(eq(categories.householdId, me.householdId))).map((c) => ({ ...c, archived: !!c.archivedAt }));
+    const names = cats.filter((c) => c.kind === "expense" && !c.archived).map((c) => categoryPath(c, cats));
+    const text = await completeText(
+      aiConfigSchema.parse(cfg),
+      key,
+      CARD_BENEFITS_PROMPT,
+      `카드: ${card?.name ?? body.cardName}\n분류 목록:\n${names.join("\n")}\n\n안내문:\n${card?.text ?? body.text}`,
+      config.aiAllowPrivateHosts,
+      8192,
+    );
+    const result = cardBenefitsFromAi(extractJson(text), cats, generateId);
+    if (!result) throw new HttpError(502, "AI 응답 형식이 올바르지 않습니다. 다시 시도해 주세요.");
+    if (!result.benefits.rules.length) throw new HttpError(422, card ? `${card.name}에서 계산할 수 있는 혜택을 찾지 못했습니다.` : "안내문에서 혜택을 찾지 못했습니다. 할인율과 한도가 나온 부분을 붙여 넣어 주세요.");
+    return { ...result, source: card?.name ?? null };
   }));
 }

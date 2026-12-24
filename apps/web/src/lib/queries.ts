@@ -38,7 +38,7 @@ export const useMe = (enabled: boolean) => useQuery({ queryKey: keys.me, queryFn
 
 export const useHousehold = () => useQuery({ queryKey: keys.household, queryFn: () => api<HouseholdData>("/api/household"), staleTime: 60_000 });
 
-export function useTransactions(range: DateRange) {
+export function useTransactions(range: DateRange, enabled = true) {
   const qc = useQueryClient();
   useEffect(() => {
     const month = range.start.slice(0, 7) as YearMonth;
@@ -49,6 +49,7 @@ export function useTransactions(range: DateRange) {
     }
   }, [qc, range.start, range.end]);
   return useQuery({
+    enabled,
     queryKey: keys.transactions(range),
     queryFn: () => api<Transaction[]>(`/api/transactions?start=${range.start}&end=${range.end}`),
     staleTime: 60_000,

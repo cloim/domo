@@ -1,3 +1,4 @@
+import type { CardBenefits } from "@domo/core";
 import { sql } from "drizzle-orm";
 import { bigint, bigserial, boolean, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid, type AnyPgColumn } from "drizzle-orm/pg-core";
 
@@ -145,6 +146,8 @@ export const paymentMethods = pgTable("payment_methods", {
   holderName: text("holder_name"),
   monthlyTargetAmount: bigint("monthly_target_amount", { mode: "number" }),
   targetExcludedCounterparties: jsonb("target_excluded_counterparties").$type<string[]>().notNull().default([]),
+  /** 카드 혜택 규칙. 등록하지 않았으면 비어 있다. */
+  benefits: jsonb("benefits").$type<CardBenefits>(),
   createdAt: createdAt(),
 });
 
