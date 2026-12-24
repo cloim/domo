@@ -40,7 +40,6 @@ try {
       let status = 200;
       if (path === "/api/me") body = { user: { id: id(3), name: "검증 사용자", email: "ui@example.test", avatarUrl: null }, member: { id: id(2), role: "owner", householdId: id(1) } };
       else if (path === "/api/household") body = household;
-      else if (path === "/api/family") body = { records: [], comments: [], reactions: [], alerts: [] };
       else if (path === "/api/notify/registrations") body = items;
       else if (path === "/api/notify/registrations/exclude") { items = items.filter((i) => i.id !== req.postDataJSON().id); body = { ok: true }; }
       else if (path === "/api/transactions/suggest") body = { categoryId: id(6), paymentMethodId: id(4) };

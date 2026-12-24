@@ -17,12 +17,12 @@ async function client() { const c = new QueryClient({ defaultOptions: { queries:
 const key = "domo.query-cache.v1";
 
 describe("기기 조회 캐시", () => {
-  it("같은 계정은 조회를 복원하고 인증값과 가족 댓글은 캐시에 복제하지 않는다", async () => {
+  it("같은 계정은 조회를 복원하고 인증값과 검색 결과는 캐시에 복제하지 않는다", async () => {
     const c = await client();
     c.setQueryData(["transactions", "2026-10-01", "2026-10-31"], [{ id: "my-record" }]);
-    c.setQueryData(["family"], { privateComment: "가족 댓글" });
+    c.setQueryData(["search"], [{ counterparty: "검색한 기록" }]);
     await vi.waitFor(() => expect(storage.has(key)).toBe(true), { timeout: 2000 });
-    expect(storage.get(key)).not.toContain("account-a"); expect(storage.get(key)).not.toContain("가족 댓글");
+    expect(storage.get(key)).not.toContain("account-a"); expect(storage.get(key)).not.toContain("검색한 기록");
     const restored = await client(); expect(restored.getQueryData(["transactions", "2026-10-01", "2026-10-31"])).toEqual([{ id: "my-record" }]);
   });
   it("계정이 바뀌거나 24시간이 지나면 이전 계정 데이터를 복원하지 않는다", async () => {

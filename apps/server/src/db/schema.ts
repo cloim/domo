@@ -226,6 +226,7 @@ export const budgets = pgTable("budgets", {
   amount: bigint("amount", { mode: "number" }).notNull(),
 }, (t) => [uniqueIndex("budgets_household_month_category_uq").on(t.householdId, t.month, t.categoryId)]);
 
+// 아래 세 테이블은 없앤 가족 소식 기능의 것이다. 읽고 쓰는 코드는 없고 이미 쌓인 데이터만 보존한다.
 export const transactionComments = pgTable("transaction_comments", {
   id: uuid("id").primaryKey().defaultRandom(),
   transactionId: uuid("transaction_id").notNull().references(() => transactions.id, { onDelete: "cascade" }),

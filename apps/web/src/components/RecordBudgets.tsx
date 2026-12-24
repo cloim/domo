@@ -1,6 +1,6 @@
 import { budgetProgress, type Transaction, type YearMonth } from "@domo/core";
 import { Link } from "react-router";
-import { useBudgets } from "../lib/family.ts";
+import { useBudgets } from "../lib/budgets.ts";
 import type { HouseholdData } from "../lib/queries.ts";
 
 export function RecordBudgets({ month, transactions, household }: { month: YearMonth; transactions: Transaction[]; household: HouseholdData }) {

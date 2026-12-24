@@ -1,44 +1,31 @@
-import { CalendarDays, ChartPie, ChevronRight, ClipboardCheck, LogOut, MessageCircle, NotebookPen, Settings } from "lucide-react";
+import { CalendarDays, ChartPie, ChevronRight, ClipboardCheck, LogOut, NotebookPen, Settings } from "lucide-react";
 import { Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router";
 import { signOut } from "../lib/auth.ts";
 import { useHousehold, type Me } from "../lib/queries.ts";
 import { NotifyStatus } from "./NotifyStatus.tsx";
 import logoUrl from "../assets/logo.svg";
-import { checkBudgets, useFamily } from "../lib/family.ts";
 import { ErrorBoundary } from "./ErrorBoundary.tsx";
-import { useQueryClient } from "@tanstack/react-query";
 import { WidgetSync } from "./WidgetSync.tsx";
 import { widgetSupported } from "../lib/widget.ts";
-import { currentYearMonth } from "@domo/core";
 
-const NAV = [
+const NAV: { to: string; label: string; icon: typeof Settings; sideOnly?: boolean }[] = [
   { to: "/records", label: "입출기록", icon: NotebookPen },
   { to: "/plan", label: "생활비 계획", icon: CalendarDays },
-  { to: "/card-reconciliation", label: "카드내역 대사", icon: ClipboardCheck },
+  // 넓은 표로 대조하는 화면이라 PC 사이드바에만 둔다.
+  { to: "/card-reconciliation", label: "카드내역 대사", icon: ClipboardCheck, sideOnly: true },
   { to: "/stats", label: "통계", icon: ChartPie },
-  { to: "/family", label: "가족 소식", icon: MessageCircle },
   { to: "/settings", label: "설정", icon: Settings },
 ];
 
-const BACKGROUND_INTERVAL = 5 * 60_000;
-
 export function AppShell({ me }: { me: Me }) {
   const [offline, setOffline] = useState(!navigator.onLine);
-  const qc = useQueryClient();
   const { pathname } = useLocation();
-  // 메뉴의 예산 알림 수를 위한 조회. 가족 소식 화면을 보는 동안에는 그 화면이 더 자주 받는다.
-  const feed = useFamily(currentYearMonth(), BACKGROUND_INTERVAL);
   useEffect(() => {
     const status = () => setOffline(!navigator.onLine);
     window.addEventListener("online", status); window.addEventListener("offline", status);
     return () => { window.removeEventListener("online", status); window.removeEventListener("offline", status); };
   }, []);
-  useEffect(() => {
-    const check = () => { if (navigator.onLine && document.visibilityState === "visible") void checkBudgets(qc).catch(() => {}); };
-    check(); const interval = setInterval(check, BACKGROUND_INTERVAL);
-    return () => clearInterval(interval);
-  }, [qc]);
   return (
     <div className="shell">
       {widgetSupported && <WidgetSync />}
@@ -65,11 +52,10 @@ export function AppShell({ me }: { me: Me }) {
           </Suspense>
         </ErrorBoundary>
         <nav className="bottom-nav" aria-label="주요 메뉴">
-          {NAV.map(({ to, label, icon: Icon }) => (
+          {NAV.filter((n) => !n.sideOnly).map(({ to, label, icon: Icon }) => (
             <NavLink key={to} to={to}>
               <Icon size={22} aria-hidden="true" />
               {label}
-              {to === "/family" && !!feed.data?.alerts.length && <span className="nav-count" aria-label={`예산 알림 ${feed.data.alerts.length}건`}>{feed.data.alerts.length}</span>}
             </NavLink>
           ))}
         </nav>

@@ -2,7 +2,6 @@ import { addMonths, monthRange, shiftMonth, type YearMonth, type Category, type 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { api, session } from "./api.ts";
-import { checkBudgets } from "./family.ts";
 
 export interface Me {
   user: { id: string; email: string; name: string; avatarUrl: string | null };
@@ -97,12 +96,11 @@ export function useSaveTransaction() {
       for (const [key, rows] of qc.getQueriesData<Transaction[]>({ queryKey: ["transactions"] })) {
         if (rows) qc.setQueryData(key, [...rows.filter((t) => t.id !== saved.id && t.id !== ctx?.optimistic.id), ...(overlaps(saved, key) ? [saved] : [])]);
       }
-      void checkBudgets(qc).catch(() => {});
     },
     onSettled: (_data, _err, _vars, ctx) => {
       if (!ctx || ctx.identity !== session.get()) return;
       void qc.invalidateQueries({ predicate: (q) => q.queryKey[0] === "transactions" && !!ctx && (overlaps(ctx.optimistic, q.queryKey) || !!ctx.previous && overlaps(ctx.previous, q.queryKey)) });
-      for (const key of ["suggestions", "family", "budgets", "search"]) void qc.invalidateQueries({ queryKey: [key] });
+      for (const key of ["suggestions", "budgets", "search"]) void qc.invalidateQueries({ queryKey: [key] });
     },
   });
 }
@@ -130,7 +128,7 @@ export function useDeleteTransaction() {
     onSettled: (_data, _err, _id, ctx) => {
       if (!ctx || ctx.identity !== session.get()) return;
       void qc.invalidateQueries({ predicate: (q) => q.queryKey[0] === "transactions" && !!ctx?.previous && overlaps(ctx.previous, q.queryKey) });
-      for (const key of ["suggestions", "family", "budgets", "search"]) void qc.invalidateQueries({ queryKey: [key] });
+      for (const key of ["suggestions", "budgets", "search"]) void qc.invalidateQueries({ queryKey: [key] });
     },
   });
 }
