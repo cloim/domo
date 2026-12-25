@@ -6,7 +6,7 @@ import { TopBar } from "../../components/AppShell.tsx";
 import { MonthSwitch } from "../../components/MonthSwitch.tsx";
 import SelectControl from "../../components/SelectControl/index.ts";
 import { api } from "../../lib/api.ts";
-import { anyBenefits, benefitWord, BLOCK_LABEL, useBenefitReport, useCardRecommendations } from "../../lib/benefits.ts";
+import { anyBenefits, benefitWord, BLOCK_LABEL, TARGET_LABEL, useBenefitReport, useCardRecommendations } from "../../lib/benefits.ts";
 import { formatShortDate, formatWon } from "../../lib/format.ts";
 import { useHousehold, type HouseholdData, type Me } from "../../lib/queries.ts";
 import { useNumericInputMode } from "../../lib/useMedia.ts";
@@ -175,7 +175,7 @@ function Report({ report, month, data }: { report: BenefitReport; month: YearMon
           <h2>다른 카드로 냈다면</h2>
           {!report.missed.length ? <p className="benefit-empty">놓친 혜택이 없어요</p> : (
             <ul className="benefit-list">
-              {missed.map(({ transaction: t, better, rule, received, gain }) => (
+              {missed.map(({ transaction: t, better, rule, received, gain, forTarget }) => (
                 <li key={t.id}>
                   <Link to={`/records?m=${month}&entry=${t.id}`}>
                     <span className="benefit-main">
@@ -183,7 +183,7 @@ function Report({ report, month, data }: { report: BenefitReport; month: YearMon
                       <small className="num">{formatShortDate(t.occurredAt.slice(0, 10))}, {methodName(t.paymentMethodId)} {formatWon(t.amount)}원{received > 0 && ` (${formatWon(received)}원 받음)`}</small>
                       <small>{better.name}: {rule.name}</small>
                     </span>
-                    <strong className="benefit-amount num">+{formatWon(gain)}원</strong>
+                    <strong className={`benefit-amount num${forTarget ? " is-zero" : ""}`}>{forTarget ? <><s>+{formatWon(gain)}원</s><small>{TARGET_LABEL}</small></> : `+${formatWon(gain)}원`}</strong>
                     <ChevronRight size={16} aria-hidden="true" />
                   </Link>
                 </li>

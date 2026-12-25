@@ -42,6 +42,9 @@ export const benefitWord = (rule: Pick<BenefitRule, "kind">) => (rule.kind === "
 /** 놓친 혜택 한 줄. 이미 다른 혜택을 받은 건이면 차액이라 '더'를 붙인다. */
 export const missedText = ({ better, gain, received, rule }: MissedBenefit) => `${better.name} 썼다면 ${formatWon(gain)}원 ${received > 0 ? "더 " : ""}${benefitWord(rule)}`;
 
+/** 월 목표 실적을 채우려고 쓴 결제에 취소선과 함께 붙인다. */
+export const TARGET_LABEL = "실적 채우는 중";
+
 export const BLOCK_LABEL: Record<BenefitBlock, string> = {
   performance: "전월 실적 부족",
   minAmount: "최소 결제 금액 미달",

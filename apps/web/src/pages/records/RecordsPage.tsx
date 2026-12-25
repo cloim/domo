@@ -18,7 +18,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useNavigate, useOutletContext, useSearchParams } from "react-router";
 import { TopBar } from "../../components/AppShell.tsx";
 import { MonthSwitch } from "../../components/MonthSwitch.tsx";
-import { useBenefitReport } from "../../lib/benefits.ts";
+import { TARGET_LABEL, useBenefitReport } from "../../lib/benefits.ts";
 import { formatTime, formatWon, isWeekend, weekdayOf } from "../../lib/format.ts";
 import { useHousehold, useTransactions, useSuggestions, type HouseholdData, type Me } from "../../lib/queries.ts";
 import { useMedia, WIDE_EDITOR } from "../../lib/useMedia.ts";
@@ -309,7 +309,12 @@ function EntryRow({ entry, data, missed, current, flash, onOpen }: { entry: Ledg
           <span className="sep" aria-hidden="true" />
           <span>{method ? method.name : formatTime(entry.occurredAt)}</span>
         </span>
-        {missed && <span className="entry-missed num"><BadgePercent size={14} aria-hidden="true" />{missed.better.name} 썼다면 +{formatWon(missed.gain)}원</span>}
+        {missed && (
+          <span className={`entry-missed num${missed.forTarget ? " is-target" : ""}`}>
+            <BadgePercent size={14} aria-hidden="true" />
+            {missed.forTarget ? <span><s>{missed.better.name} 썼다면 +{formatWon(missed.gain)}원</s> <small>{TARGET_LABEL}</small></span> : <>{missed.better.name} 썼다면 +{formatWon(missed.gain)}원</>}
+          </span>
+        )}
       </span>
       <span className={`entry-amount num ${t.kind}`}>
         {t.kind === "income" ? "+" : ""}

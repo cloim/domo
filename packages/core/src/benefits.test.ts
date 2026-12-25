@@ -134,6 +134,29 @@ describe("놓친 혜택", () => {
     expect(report.missedTotal).toBe(4_800);
   });
 
+  it("월 목표를 채우는 결제는 합계에서 빼고, 남은 한도는 실제로 놓친 결제에 먼저 준다", () => {
+    const run = (monthlyTargetAmount: number | null, transactions: Transaction[]) => benefitReport({
+      month: "2026-11", categories, transactions,
+      paymentMethods: [card("a", benefits(), { monthlyTargetAmount, targetExcludedCounterparties: ["보험사"] }), card("b", benefits({ rules: [rule({ tiers: [{ minSpend: 0, value: 10, monthlyCap: 5_000 }] })] }))],
+    });
+    const summary = (r: ReturnType<typeof run>) => r.missed.map((m) => [m.transaction.id, m.gain, m.forTarget]);
+    const first = tx({ amount: 50_000, occurredAt: "2026-11-01T10:00" });
+    const later = tx({ amount: 30_000, occurredAt: "2026-11-28T10:00" });
+
+    const filled = run(50_000, [later, first]);
+    expect(summary(filled)).toEqual([[later.id, 3_000, false], [first.id, 2_000, true]]);
+    expect(filled.missedTotal).toBe(3_000);
+
+    // 목표를 넘긴 결제까지는 실적을 채우는 결제다.
+    expect(run(50_001, [later, first]).missedTotal).toBe(0);
+    // 목표가 없으면 모두 놓친 혜택이다.
+    expect(summary(run(null, [later, first]))).toEqual([[first.id, 5_000, false]]);
+    // 집계 제외 지출처와 지난달 결제는 목표를 채우지 않는다.
+    const excluded = tx({ amount: 20_000, occurredAt: "2026-11-01T09:00", counterparty: "보험사" });
+    const previous = tx({ amount: 50_000, occurredAt: "2026-10-20T09:00" });
+    expect(summary(run(50_000, [previous, excluded, first]))).toEqual([[excluded.id, 2_000, false], [first.id, 3_000, true]]);
+  });
+
   it("전월 실적이 모자라 받지 못한 혜택을 따로 알린다", () => {
     const methods = [card("a", benefits({ rules: [rule({ tiers: [{ minSpend: 300_000, value: 10, monthlyCap: 3_000 }] })] }))];
     const report = benefitReport({ month: "2026-11", paymentMethods: methods, categories, transactions: [tx({ occurredAt: "2026-10-09T10:00", amount: 280_000 }), tx({ amount: 50_000 })] });

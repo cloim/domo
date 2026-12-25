@@ -200,6 +200,20 @@ function simulate(card: BenefitCard, txs: Transaction[], month: YearMonth, perfo
   return { used, received };
 }
 
+/** 월 목표를 정한 카드에서 목표에 닿을 때까지의 결제. 목표를 넘긴 그 결제까지 넣고, 집계 제외 지출처는 뺀다. */
+function targetFillingIds(card: PaymentMethod, usage: Transaction[]): string[] {
+  const target = card.type === "card" ? card.monthlyTargetAmount : null;
+  if (!target) return [];
+  const ids: string[] = [];
+  let spent = 0;
+  for (const t of usage.filter((t) => t.paymentMethodId === card.id && !card.targetExcludedCounterparties?.includes(t.counterparty)).sort((a, b) => a.occurredAt.localeCompare(b.occurredAt))) {
+    if (spent >= target) break;
+    spent += t.amount;
+    ids.push(t.id);
+  }
+  return ids;
+}
+
 /** 남이 가진 카드는 추천하지 않는다. 명의자를 정하지 않은 카드는 함께 쓰는 카드로 본다. */
 function usableBy(card: PaymentMethod, memberId: string): boolean {
   return card.holderMemberId ? card.holderMemberId === memberId : !card.holderName;
@@ -272,12 +286,16 @@ export interface MissedBenefit {
   rule: BenefitRule;
   /** 다른 카드로 냈다면 더 받았을 금액 */
   gain: number;
+  /** 월 목표 실적을 채우려고 쓴 결제. 일부러 이 카드로 낸 것으로 보고 합계에서 뺀다. */
+  forTarget: boolean;
 }
 
 export interface BenefitReport {
   cards: CardBenefitStatus[];
   received: number;
+  /** 실제로 놓친 건이 앞, 목표 실적을 채운 건이 뒤. 각각 차이가 큰 순서 */
   missed: MissedBenefit[];
+  /** 목표 실적을 채운 건을 뺀 합계 */
   missedTotal: number;
   /** 혜택을 등록하지 않아 비교에서 뺀 카드와 그 카드로 결제한 건수 */
   unregistered: { method: PaymentMethod; count: number }[];
@@ -349,22 +367,26 @@ export function benefitReport({ month, paymentMethods, categories, transactions 
     const m = byId.get(t.paymentMethodId ?? "");
     return !!m && (m.type !== "card" || hasBenefits(m));
   });
-  // 한도가 정해져 있으므로 차이가 큰 건부터 남은 한도를 나눠 쓴다.
-  const queue = comparable.map((t) => ({ t, gain: bestAlternative(t)?.gain ?? 0 })).filter((x) => x.gain > 0).sort((a, b) => b.gain - a.gain);
+  const targetFilling = new Set(paymentMethods.flatMap((m) => targetFillingIds(m, usage)));
+  // 한도가 정해져 있으므로 차이가 큰 건부터 남은 한도를 나눠 쓴다. 목표 실적을 채운 건은 합계에 들지 않으므로 남는 한도만 쓴다.
+  const queue = comparable
+    .map((t) => ({ t, gain: bestAlternative(t)?.gain ?? 0, forTarget: targetFilling.has(t.id) }))
+    .filter((x) => x.gain > 0)
+    .sort((a, b) => Number(a.forTarget) - Number(b.forTarget) || b.gain - a.gain);
   const missed: MissedBenefit[] = [];
-  for (const { t } of queue) {
+  for (const { t, forTarget } of queue) {
     const found = bestAlternative(t);
     if (!found) continue;
     consume(found.state.used, found.applied, t);
-    missed.push({ transaction: t, received: received.get(t.id) ?? 0, better: found.state.method, rule: found.rule, gain: found.gain });
+    missed.push({ transaction: t, received: received.get(t.id) ?? 0, better: found.state.method, rule: found.rule, gain: found.gain, forTarget });
   }
-  missed.sort((a, b) => b.gain - a.gain);
+  missed.sort((a, b) => Number(a.forTarget) - Number(b.forTarget) || b.gain - a.gain);
 
   return {
     cards: states.map((s) => s.status),
     received: states.reduce((sum, s) => sum + s.status.received, 0),
     missed,
-    missedTotal: missed.reduce((sum, m) => sum + m.gain, 0),
+    missedTotal: missed.reduce((sum, m) => sum + (m.forTarget ? 0 : m.gain), 0),
     unregistered: paymentMethods
       .filter((m) => m.type === "card" && !m.benefits)
       .map((method) => ({ method, count: usage.filter((t) => t.paymentMethodId === method.id).length }))

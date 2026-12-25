@@ -3,12 +3,15 @@ import { BadgePercent } from "lucide-react";
 import { benefitWord, missedText, useCardRecommendations } from "../../lib/benefits.ts";
 import { formatWon } from "../../lib/format.ts";
 
-/** 저장한 기록을 열었을 때 다른 카드로 냈다면 받을 수 있었을 혜택을 알려준다. */
+/** 저장한 기록을 열었을 때 다른 카드로 냈다면 받을 수 있었을 혜택을 알려준다. 목표 실적을 채운 결제는 취소선을 긋고 이유를 적는다. */
 export function MissedTip({ missed }: { missed: MissedBenefit }) {
   return (
-    <div className="card-tip">
+    <div className={`card-tip${missed.forTarget ? " is-target" : ""}`}>
       <BadgePercent size={18} aria-hidden="true" />
-      <span className="num">{missedText(missed)}<small>{missed.rule.name}</small></span>
+      <span className="num">
+        {missed.forTarget ? <s>{missedText(missed)}</s> : missedText(missed)}
+        <small>{missed.forTarget ? "월 목표 실적을 채우는 결제라 놓친 혜택에서 뺐어요" : missed.rule.name}</small>
+      </span>
     </div>
   );
 }

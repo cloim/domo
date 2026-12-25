@@ -365,6 +365,8 @@ textarea.input { height: auto; min-height: 72px; padding: 10px 12px; resize: ver
 .entry-memo { overflow: hidden; text-overflow: ellipsis; }
 .entry-missed { display: flex; align-items: flex-start; gap: 4px; margin-top: 2px; color: var(--accent); font-size: 13px; word-break: keep-all; overflow-wrap: anywhere; }
 .entry-missed svg { flex: none; margin-top: 3px; }
+.entry-missed.is-target { color: var(--ink-3); }
+.entry-missed small { font-size: 12px; white-space: nowrap; }
 .entry-amount { flex: none; font-size: 16px; font-weight: 600; text-align: right; }
 .entry-amount.income { color: var(--income); }
 .entry-amount small { display: block; color: var(--ink-3); font-size: 11px; font-weight: 500; }
@@ -409,6 +411,8 @@ textarea.input { height: auto; min-height: 72px; padding: 10px 12px; resize: ver
 .card-tip > span { flex: 1; min-width: 0; word-break: keep-all; overflow-wrap: anywhere; }
 .card-tip .btn { flex: none; }
 .card-tip small { display: block; color: var(--ink-2); font-size: 13px; }
+.card-tip.is-target { background: var(--sunken); }
+.card-tip.is-target > svg, .card-tip s { color: var(--ink-3); }
 
 /* 하단 시트(모바일 입력). 모달과 구분되는 패널 패턴이다. */
 .sheet-overlay { position: fixed; inset: 0; z-index: 900; display: flex; align-items: flex-end; justify-content: center; background: rgba(22, 19, 15, 0.45); animation: fade 0.18s ease-out; }
