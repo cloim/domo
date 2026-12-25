@@ -209,6 +209,34 @@ describe("카드 월 목표", () => {
     expect((await check(200000)).json()).toEqual({ message: null });
   });
 
+  it("월 목표도 카드 실적 기준으로 집계한다", async () => {
+    const owner = await login("target-performance@test.com", "실적 사용자");
+    await owner("POST", "/api/households", { name: "실적 검증" });
+    const { categories: cats } = (await owner("GET", "/api/household")).json() as { categories: { id: string; name: string; parentId: string | null; kind: string }[] };
+    const [excluded, normal, target] = cats.filter((c) => c.parentId && c.kind === "expense" && c.name !== "카드대금").map((c) => c.id);
+    const rule = {
+      id: randomUUID(), name: "할인", kind: "discount", unit: "percent", all: false, categoryIds: [target!], keywords: [], excludeKeywords: [], days: "all",
+      minAmount: null, maxPerUse: null, dailyCount: null, monthlyCount: null, tiers: [{ minSpend: 50000, value: 10, monthlyCap: null }], note: null,
+    };
+    const benefits = { rules: [rule], totalCaps: [], excludedCategoryIds: [excluded!], excludedKeywords: ["상품권"], excludeBenefited: true };
+    const { id } = (await owner("POST", "/api/payment-methods", cardInput({ monthlyTargetAmount: 100000, benefits }))).json();
+    const add = async (counterparty: string, categoryId: string, amount: number, occurredAt: string) =>
+      expect((await owner("POST", "/api/transactions", { kind: "expense", paymentMethodId: id, counterparty, memo: null, amount, installmentMonths: 1, categoryId, occurredAt })).statusCode).toBe(200);
+    const check = async (counterparty: string, occurredAt: string) => (await owner("POST", `/api/payment-methods/${id}/target-status`, { amount: 10000, occurredAt, counterparty })).json();
+    await add("가나다공사", excluded!, 90000, "2026-01-05T10:00");
+    await add("라마바상회", normal!, 20000, "2026-01-06T10:00");
+    await add("사아자식당", target!, 40000, "2026-01-07T10:00");
+    // 전월 실적이 없어 할인을 받지 못한 결제는 실적이고, 제외 분류는 실적이 아니다.
+    expect(await check("라마바상회", "2026-01-20T10:00")).toMatchObject({ spent: 70000, message: null });
+    // 지난 기록으로 분류를 알아낸 제외 결제와 제외 거래처는 안내하지 않는다.
+    expect(await check("가나다공사", "2026-01-20T10:00")).toEqual({ message: null });
+    expect(await check("상품권", "2026-01-20T10:00")).toEqual({ message: null });
+    // 1월 실적으로 2월에는 할인을 받으므로 실적에서 빠진다.
+    await add("사아자식당", target!, 40000, "2026-02-03T10:00");
+    expect(await check("라마바상회", "2026-02-20T10:00")).toMatchObject({ spent: 10000, message: null });
+    expect(await check("사아자식당", "2026-02-20T10:00")).toEqual({ message: null });
+  });
+
   it("카드 혜택을 저장하고, 혜택을 모르는 이전 앱이 저장해도 지우지 않는다", async () => {
     const owner = await login("benefit@test.com", "혜택 사용자");
     await owner("POST", "/api/households", { name: "혜택 검증" });

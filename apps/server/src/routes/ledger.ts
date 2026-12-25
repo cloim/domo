@@ -8,19 +8,22 @@ import {
   transactionInputSchema,
   billingCycle,
   cardBillForMonth,
+  cardPerformance,
   expandEntries,
   isCardPayment,
   isCreditCard,
   nowLocalDateTime,
   monthRange,
+  performanceRange,
   isRealDate,
   suggestCategory,
   type CardSettlement,
   type YearMonth,
   type PaymentMethodInput,
+  type Transaction,
   type TransactionInput,
 } from "@domo/core";
-import { and, count, desc, eq, gte, isNull, lte, notInArray, or, sql } from "drizzle-orm";
+import { and, count, desc, eq, gte, isNull, lte, or, sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { Db } from "../db/client.ts";
@@ -218,17 +221,7 @@ export async function ledgerRoutes(app: FastifyInstance, { db }: { db: Db }) {
   });
 
   /** 입력 중인 금액, 거래처, 내용으로 분류를 추천한다. 지난 기록을 먼저 보고 없으면 키워드로 찾는다. */
-  app.get("/api/transactions/suggest", async (req) => {
-    const me = await requireMember(db, req);
-    const input = parse(
-      z.object({
-        kind: z.enum(["expense", "income"]),
-        counterparty: z.string().trim().max(60).optional(),
-        memo: z.string().trim().max(200).optional(),
-        amount: z.coerce.number().int().min(0).max(100_000_000_000).optional(),
-      }).refine((v) => !!v.counterparty || !!v.memo, "거래처나 내용을 입력해 주세요."),
-      req.query,
-    );
+  async function suggestFor(householdId: string, input: Pick<Transaction, "kind"> & { counterparty?: string; memo?: string; amount?: number }) {
     const [history, cats] = await Promise.all([
       db
         .select({
@@ -241,13 +234,26 @@ export async function ledgerRoutes(app: FastifyInstance, { db }: { db: Db }) {
           occurredAt: transactions.occurredAt,
         })
         .from(transactions)
-        .where(and(eq(transactions.householdId, me.householdId), eq(transactions.kind, input.kind)))
+        .where(and(eq(transactions.householdId, householdId), eq(transactions.kind, input.kind)))
         .orderBy(desc(transactions.occurredAt))
         .limit(3000),
-      db.select().from(categories).where(eq(categories.householdId, me.householdId)),
+      db.select().from(categories).where(eq(categories.householdId, householdId)),
     ]);
-    const found = suggestCategory(input, history, cats.map((c) => ({ ...c, archived: !!c.archivedAt })));
-    return found ?? { categoryId: null, paymentMethodId: null, source: null };
+    return suggestCategory(input, history, cats.map((c) => ({ ...c, archived: !!c.archivedAt })));
+  }
+
+  app.get("/api/transactions/suggest", async (req) => {
+    const me = await requireMember(db, req);
+    const input = parse(
+      z.object({
+        kind: z.enum(["expense", "income"]),
+        counterparty: z.string().trim().max(60).optional(),
+        memo: z.string().trim().max(200).optional(),
+        amount: z.coerce.number().int().min(0).max(100_000_000_000).optional(),
+      }).refine((v) => !!v.counterparty || !!v.memo, "거래처나 내용을 입력해 주세요."),
+      req.query,
+    );
+    return (await suggestFor(me.householdId, input)) ?? { categoryId: null, paymentMethodId: null, source: null };
   });
 
   app.post("/api/transactions", async (req) => {
@@ -333,7 +339,7 @@ export async function ledgerRoutes(app: FastifyInstance, { db }: { db: Db }) {
     };
   }
 
-  // 승인월의 승인금액 전액을 집계한다. 할부 회차와 카드 청구 기간은 사용하지 않는다.
+  // 카드 혜택 화면과 같은 기준으로 승인월의 실적을 집계한다. 할부 회차와 카드 청구 기간은 사용하지 않는다.
   app.post<{ Params: { id: string } }>("/api/payment-methods/:id/target-status", async (req) => {
     const me = await requireMember(db, req);
     const input = parse(z.object({
@@ -344,17 +350,25 @@ export async function ledgerRoutes(app: FastifyInstance, { db }: { db: Db }) {
     const [method] = await db.select().from(paymentMethods).where(and(eq(paymentMethods.id, req.params.id), eq(paymentMethods.householdId, me.householdId)));
     if (!method) throw new HttpError(404, "지출수단을 찾을 수 없습니다.");
     const target = method.monthlyTargetAmount;
-    const excluded = method.targetExcludedCounterparties;
-    if (method.type !== "card" || target === null || (input.counterparty !== null && excluded.includes(input.counterparty))) return { message: null };
+    if (method.type !== "card" || target === null) return { message: null };
     const month = input.occurredAt.slice(0, 7) as YearMonth;
-    const range = monthRange(month);
-    const [row] = await db.select({ spent: sql<number>`COALESCE(SUM(${transactions.amount}), 0)::float8` }).from(transactions).where(and(
-      eq(transactions.householdId, me.householdId), eq(transactions.paymentMethodId, method.id), eq(transactions.kind, "expense"),
-      isNull(transactions.settlementMethodId), gte(transactions.occurredAt, `${range.start}T00:00`), lte(transactions.occurredAt, `${range.end}T23:59:59.999999`),
-      excluded.length ? notInArray(transactions.counterparty, excluded) : undefined,
-    ));
-    const spent = Number(row!.spent) + input.amount;
-    return { target, spent, message: spent >= target ? `월 목표 금액을 초과했어요. ${method.name} ${month} 사용액 ${spent.toLocaleString("ko-KR")}원 / 목표 ${target.toLocaleString("ko-KR")}원 (이번 지출 포함)` : null };
+    const range = performanceRange(month);
+    const [rows, cats, suggested] = await Promise.all([
+      db.select().from(transactions).where(and(
+        eq(transactions.householdId, me.householdId), eq(transactions.paymentMethodId, method.id), eq(transactions.kind, "expense"),
+        gte(transactions.occurredAt, `${range.start}T00:00`), lte(transactions.occurredAt, `${range.end}T23:59:59.999999`),
+      )),
+      db.select().from(categories).where(eq(categories.householdId, me.householdId)),
+      input.counterparty ? suggestFor(me.householdId, { kind: "expense", counterparty: input.counterparty, amount: input.amount }) : null,
+    ]);
+    // 아직 저장하지 않은 결제라 분류는 추천으로 채운다. 추천이 없으면 거래처 이름만으로 실적 제외를 판단한다.
+    const pending: Transaction = {
+      id: "pending", kind: "expense", memberId: me.id, paymentMethodId: method.id, counterparty: input.counterparty ?? "", memo: null, amount: input.amount, installmentMonths: 1,
+      categoryId: suggested?.categoryId ?? "", occurredAt: input.occurredAt,
+    };
+    const { current: spent, counted } = cardPerformance({ ...method, archived: !!method.archivedAt }, [...rows.map(toDto), pending], month, cats.map((c) => ({ ...c, archived: !!c.archivedAt })));
+    if (!counted.includes(pending)) return { message: null };
+    return { target, spent, message: spent >= target ? `월 목표 금액을 초과했어요. ${method.name} ${month} 실적 ${spent.toLocaleString("ko-KR")}원 / 목표 ${target.toLocaleString("ko-KR")}원 (이번 지출 포함)` : null };
   });
 
   async function activeMethodCount(householdId: string) {

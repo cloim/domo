@@ -306,13 +306,13 @@ function MethodEditor({ initialTab, data, method, bill, onBack, onSaved }: Edito
                 set("monthlyTargetAmount", value ? Number(value) : null);
               }} />
               <span id="pm-target-error" className="field-error">{errors.monthlyTargetAmount}</span>
-              <p id="pm-target-hint" className="hint">매월 1일부터 말일까지 사용액을 집계해요. 할부는 승인월에 전체 금액을 합산합니다. 이번 지출을 포함해 목표 이상이면 지출 등록 알림에 안내해요. 금액을 비우면 목표 설정을 해제합니다.</p>
+              <p id="pm-target-hint" className="hint">매월 1일부터 말일까지 실적으로 인정되는 금액을 집계해요. 혜택 탭의 실적 제외 항목은 빠지고, 할부는 승인월에 전체 금액을 합산합니다. 이번 지출을 포함해 목표 이상이면 지출 등록 알림에 안내해요. 금액을 비우면 목표 설정을 해제합니다.</p>
             </div>
             <div className="field">
               <label className="field-label" htmlFor="pm-target-excluded">집계 제외 지출처</label>
               <textarea id="pm-target-excluded" className="input" rows={5} value={excludedText} placeholder="지출처 이름을 한 줄에 하나씩 입력" aria-invalid={!!errors.targetExcludedCounterparties} aria-describedby="pm-target-excluded-hint pm-target-excluded-error" onChange={(e) => { setDirty(true); setExcludedText(e.target.value); }} />
               <span id="pm-target-excluded-error" className="field-error">{errors.targetExcludedCounterparties}</span>
-              <p id="pm-target-excluded-hint" className="hint">거래처 이름이 정확히 일치하는 지출을 월 목표 집계에서 제외합니다. 지출 기록과 일반 통계는 유지돼요.</p>
+              <p id="pm-target-excluded-hint" className="hint">거래처 이름이 정확히 일치하는 지출을 월 목표와 카드 실적에서 제외합니다. 지출 기록과 일반 통계는 유지돼요.</p>
             </div>
           </div>
         )}

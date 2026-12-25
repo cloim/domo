@@ -1,12 +1,12 @@
-import { benefitReport, hasBenefits, monthRange, nowLocalDateTime, recommendCards, shiftMonth, type BenefitBlock, type BenefitPayment, type BenefitRule, type CardBenefitsDraft, type CardRecommendation, type MissedBenefit, type YearMonth } from "@domo/core";
+import { benefitReport, hasBenefits, nowLocalDateTime, performanceRange, recommendCards, type BenefitBlock, type BenefitPayment, type BenefitRule, type CardBenefitsDraft, type CardRecommendation, type MissedBenefit, type YearMonth } from "@domo/core";
 import { useMemo } from "react";
 import { api } from "./api.ts";
 import { formatWon } from "./format.ts";
 import { useHousehold, useTransactions, type HouseholdData } from "./queries.ts";
 
-/** 혜택은 전월 실적으로 정해지므로 그 달과 전달의 기록을 함께 받는다. */
+/** 혜택은 전월 실적으로 정해지고 전월 실적은 전전월 실적에 따라 달라지므로 세 달의 기록을 함께 받는다. */
 export function useBenefitTransactions(month: YearMonth, enabled = true) {
-  const range = useMemo(() => ({ start: monthRange(shiftMonth(month, -1)).start, end: monthRange(month).end }), [month]);
+  const range = useMemo(() => performanceRange(month), [month]);
   return useTransactions(range, enabled);
 }
 

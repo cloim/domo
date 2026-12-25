@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { normalizeText } from "./categorize.ts";
-import { monthOf, shiftMonth, type YearMonth } from "./dates.ts";
+import { monthOf, monthRange, shiftMonth, type DateRange, type YearMonth } from "./dates.ts";
 import type { Category, PaymentMethod, Transaction } from "./ledger.ts";
 import { isCardPayment } from "./summary.ts";
 
@@ -112,22 +112,44 @@ function isUsage(t: Transaction, categories: Category[]): boolean {
   return t.kind === "expense" && !t.settlementMethodId && !isCardPayment(t.categoryId, categories);
 }
 
+/** 실적 계산에 필요한 기록의 기간. 전월에 혜택을 받은 건을 가리려면 전전월 실적까지 알아야 한다. */
+export const performanceRange = (month: YearMonth): DateRange => ({ start: monthRange(shiftMonth(month, -2)).start, end: monthRange(month).end });
+
 /**
- * 그 달 1일부터 말일까지의 카드 실적. 할부는 승인한 달에 전액을 더한다.
- * '혜택받은 건 제외'는 한도와 상관없이 혜택 대상인 결제를 모두 빼므로 실제보다 적게 나올 수 있다.
+ * 그 달 결제 중 실적으로 인정되는 건. previous 는 그 달 혜택을 정하는 전월 실적이다.
+ * '혜택받은 건 제외'는 전월 실적과 한도를 따져 실제로 혜택을 받은 건만 뺀다. 전월 실적을 모르면 혜택 대상을 모두 뺀다.
  * '모든 가맹점' 혜택까지 따지면 실적이 늘 0이 되므로 대상이 정해진 혜택만 본다.
  */
-export function cardPerformance(card: PaymentMethod, txs: Transaction[], month: YearMonth, categories: Category[]): number {
+function countedPayments(card: PaymentMethod, txs: Transaction[], month: YearMonth, categories: Category[], previous: number | null): Transaction[] {
   const b = card.benefits;
-  let sum = 0;
-  for (const t of txs) {
-    if (t.paymentMethodId !== card.id || monthOf(t.occurredAt) !== month || !isUsage(t, categories)) continue;
-    if (card.targetExcludedCounterparties?.includes(t.counterparty)) continue;
-    if (b && isExcluded(b, t, categories)) continue;
-    if (b?.excludeBenefited && b.rules.some((r) => !r.all && t.amount >= (r.minAmount ?? 0) && matchesRule(b, r, t, categories))) continue;
-    sum += t.amount;
-  }
-  return sum;
+  const benefited = b?.excludeBenefited && previous !== null ? simulate({ ...card, benefits: b }, txs, month, previous, categories).benefited : null;
+  return txs.filter((t) => {
+    if (t.paymentMethodId !== card.id || monthOf(t.occurredAt) !== month || !isUsage(t, categories)) return false;
+    if (card.targetExcludedCounterparties?.includes(t.counterparty)) return false;
+    if (!b) return true;
+    if (isExcluded(b, t, categories)) return false;
+    if (benefited) return !benefited.has(t.id);
+    return !b.excludeBenefited || !b.rules.some((r) => !r.all && t.amount >= (r.minAmount ?? 0) && matchesRule(b, r, t, categories));
+  });
+}
+
+const total = (txs: Transaction[]) => txs.reduce((sum, t) => sum + t.amount, 0);
+
+export interface CardPerformance {
+  /** 이번 달 혜택을 정하는 전월 실적 */
+  previous: number;
+  /** 다음 달 혜택을 정하는 이번 달 실적 */
+  current: number;
+  /** 이번 달 실적으로 인정되는 결제 */
+  counted: Transaction[];
+}
+
+/** 매월 1일부터 말일까지의 카드 실적. 할부는 승인한 달에 전액을 더한다. txs 에는 performanceRange 의 기록이 모두 있어야 한다. */
+export function cardPerformance(card: PaymentMethod, txs: Transaction[], month: YearMonth, categories: Category[]): CardPerformance {
+  const beforePrevious = total(countedPayments(card, txs, shiftMonth(month, -2), categories, null));
+  const previous = total(countedPayments(card, txs, shiftMonth(month, -1), categories, beforePrevious));
+  const counted = countedPayments(card, txs, month, categories, previous);
+  return { previous, current: total(counted), counted };
 }
 
 function tierFor<T extends { minSpend: number }>(tiers: T[], performance: number): T | undefined {
@@ -191,22 +213,25 @@ function consume(used: Used, applied: Applied, t: BenefitPayment) {
 function simulate(card: BenefitCard, txs: Transaction[], month: YearMonth, performance: number, categories: Category[]) {
   const used: Used = { total: 0, amount: new Map(), count: new Map() };
   const received = new Map<string, number>();
+  /** 대상이 정해진 혜택을 실제로 받은 결제 */
+  const benefited = new Set<string>();
   const rows = txs.filter((t) => t.paymentMethodId === card.id && monthOf(t.occurredAt) === month && isUsage(t, categories)).sort((a, b) => a.occurredAt.localeCompare(b.occurredAt));
   for (const t of rows) {
     const applied = applyBenefit(card.benefits, performance, used, t, categories);
     consume(used, applied, t);
     received.set(t.id, applied.amount);
+    if (applied.amount > 0 && !applied.rule?.all) benefited.add(t.id);
   }
-  return { used, received };
+  return { used, received, benefited };
 }
 
-/** 월 목표를 정한 카드에서 목표에 닿을 때까지의 결제. 목표를 넘긴 그 결제까지 넣고, 집계 제외 지출처는 뺀다. */
-function targetFillingIds(card: PaymentMethod, usage: Transaction[]): string[] {
+/** 월 목표를 정한 카드에서 목표에 닿을 때까지의 결제. 목표를 넘긴 그 결제까지 넣고, 실적으로 인정되지 않는 결제는 뺀다. */
+function targetFillingIds(card: PaymentMethod, counted: Transaction[]): string[] {
   const target = card.type === "card" ? card.monthlyTargetAmount : null;
   if (!target) return [];
   const ids: string[] = [];
   let spent = 0;
-  for (const t of usage.filter((t) => t.paymentMethodId === card.id && !card.targetExcludedCounterparties?.includes(t.counterparty)).sort((a, b) => a.occurredAt.localeCompare(b.occurredAt))) {
+  for (const t of [...counted].sort((a, b) => a.occurredAt.localeCompare(b.occurredAt))) {
     if (spent >= target) break;
     spent += t.amount;
     ids.push(t.id);
@@ -243,7 +268,7 @@ export interface RecommendInput {
   memberId: string;
   paymentMethods: PaymentMethod[];
   categories: Category[];
-  /** 결제하는 달과 그 전달의 기록 */
+  /** 결제하는 달의 performanceRange 기록 */
   transactions: Transaction[];
   /** 가족 명의 카드도 함께 비교한다. */
   includeFamily?: boolean;
@@ -257,9 +282,9 @@ export function recommendCards({ payment, memberId, paymentMethods, categories, 
     .filter(hasBenefits)
     .filter((m) => includeFamily || usableBy(m, memberId))
     .map((method) => {
-      const performance = cardPerformance(method, transactions, shiftMonth(month, -1), categories);
-      const { used } = simulate(method, transactions, month, performance, categories);
-      return { method, ...applyBenefit(method.benefits, performance, used, payment, categories), next: nextTier(method.benefits, cardPerformance(method, transactions, month, categories)) };
+      const { previous, current } = cardPerformance(method, transactions, month, categories);
+      const { used } = simulate(method, transactions, month, previous, categories);
+      return { method, ...applyBenefit(method.benefits, previous, used, payment, categories), next: nextTier(method.benefits, current) };
     })
     .sort((a, b) => b.amount - a.amount || (a.next?.remaining ?? Infinity) - (b.next?.remaining ?? Infinity) || a.method.sortOrder - b.method.sortOrder);
 }
@@ -305,7 +330,7 @@ export interface BenefitReportInput {
   month: YearMonth;
   paymentMethods: PaymentMethod[];
   categories: Category[];
-  /** month 와 그 전달의 기록 */
+  /** month 의 performanceRange 기록 */
   transactions: Transaction[];
 }
 
@@ -322,21 +347,19 @@ export function benefitReport({ month, paymentMethods, categories, transactions 
     .filter(hasBenefits)
     .filter((m) => !m.archived || usedIds.has(m.id))
     .map((method) => {
-      const previousSpend = cardPerformance(method, transactions, shiftMonth(month, -1), categories);
+      const { previous: previousSpend, current: spend } = cardPerformance(method, transactions, month, categories);
       const { used, received: own } = simulate(method, transactions, month, previousSpend, categories);
       for (const [id, amount] of own) received.set(id, amount);
       const status: CardBenefitStatus = {
         method,
         previousSpend,
-        spend: 0,
-        next: null,
+        spend,
+        next: nextTier(method.benefits, spend),
         received: used.total,
         totalCap: tierFor(method.benefits.totalCaps, previousSpend)?.monthlyCap ?? null,
         rules: method.benefits.rules.map((rule) => ({ rule, received: used.amount.get(rule.id) ?? 0, tier: tierFor(rule.tiers, previousSpend) ?? null })),
         shortfall: null,
       };
-      status.spend = cardPerformance(method, transactions, month, categories);
-      status.next = nextTier(method.benefits, status.spend);
       const missedTier = nextTier(method.benefits, previousSpend);
       if (missedTier) {
         const lost = simulate(method, transactions, month, missedTier.required, categories).used.total - used.total;
@@ -367,7 +390,7 @@ export function benefitReport({ month, paymentMethods, categories, transactions 
     const m = byId.get(t.paymentMethodId ?? "");
     return !!m && (m.type !== "card" || hasBenefits(m));
   });
-  const targetFilling = new Set(paymentMethods.flatMap((m) => targetFillingIds(m, usage)));
+  const targetFilling = new Set(paymentMethods.flatMap((m) => targetFillingIds(m, cardPerformance(m, transactions, month, categories).counted)));
   // 한도가 정해져 있으므로 차이가 큰 건부터 남은 한도를 나눠 쓴다. 목표 실적을 채운 건은 합계에 들지 않으므로 남는 한도만 쓴다.
   const queue = comparable
     .map((t) => ({ t, gain: bestAlternative(t)?.gain ?? 0, forTarget: targetFilling.has(t.id) }))

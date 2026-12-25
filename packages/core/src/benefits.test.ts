@@ -39,19 +39,37 @@ describe("카드 실적", () => {
       tx({ occurredAt: "2026-10-05T00:00", counterparty: "보험사" }),
       tx({ occurredAt: "2026-10-05T00:00", paymentMethodId: "b" }),
     ];
-    expect(cardPerformance(c, txs, "2026-10", categories)).toBe(100_000);
+    expect(cardPerformance(c, txs, "2026-10", categories).current).toBe(100_000);
+    expect(cardPerformance(c, txs, "2026-11", categories)).toMatchObject({ previous: 100_000, current: 10_000 });
   });
 
   it("혜택받은 건을 빼는 카드는 혜택 대상 결제를 실적에서 뺀다", () => {
     const c = card("a", benefits({ rules: [rule({ minAmount: 5_000 })], excludeBenefited: true }));
     const txs = [tx({ amount: 20_000 }), tx({ amount: 4_000 }), tx({ amount: 7_000, categoryId: CAFE })];
-    expect(cardPerformance(c, txs, "2026-11", categories)).toBe(11_000);
+    expect(cardPerformance(c, txs, "2026-11", categories).current).toBe(11_000);
+  });
+
+  it("전월 실적이나 한도가 모자라 혜택을 받지 못한 결제는 실적에 넣는다", () => {
+    const meal = (occurredAt: string, amount: number) => tx({ occurredAt, amount });
+    const c = card("a", benefits({ rules: [rule({ tiers: [{ minSpend: 300_000, value: 10, monthlyCap: 2_000 }] })], excludeBenefited: true }));
+    const other = tx({ occurredAt: "2026-10-01T10:00", amount: 280_000, categoryId: CAFE });
+    // 전월 실적이 없던 10월의 외식은 혜택을 받지 못했으므로 실적이 되고, 덕분에 11월부터 혜택을 받는다.
+    const october = [other, meal("2026-10-02T10:00", 20_000)];
+    const benefited = meal("2026-11-02T10:00", 20_000);
+    const overCap = meal("2026-11-03T10:00", 50_000);
+    const result = cardPerformance(c, [...october, overCap, benefited], "2026-11", categories);
+    expect(result).toMatchObject({ previous: 300_000, current: 50_000 });
+    expect(result.counted).toEqual([overCap]);
+    expect(cardPerformance(c, [other, benefited, overCap], "2026-11", categories)).toMatchObject({ previous: 280_000, current: 70_000 });
+    // 전전월에 구간을 채웠으면 전월에 혜택받은 결제는 전월 실적에서 빠진다.
+    const september = tx({ occurredAt: "2026-09-01T10:00", amount: 300_000, categoryId: CAFE });
+    expect(cardPerformance(c, [september, ...october], "2026-11", categories).previous).toBe(280_000);
   });
 
   it("모든 가맹점 기본 적립만 받은 결제는 실적에 넣는다", () => {
     const base = rule({ all: true, categoryIds: [], tiers: [{ minSpend: 0, value: 0.5, monthlyCap: null }] });
     const c = card("a", benefits({ rules: [rule({}), base], excludeBenefited: true }));
-    expect(cardPerformance(c, [tx({ amount: 20_000 }), tx({ amount: 7_000, categoryId: CAFE })], "2026-11", categories)).toBe(7_000);
+    expect(cardPerformance(c, [tx({ amount: 20_000 }), tx({ amount: 7_000, categoryId: CAFE })], "2026-11", categories).current).toBe(7_000);
   });
 });
 
@@ -155,6 +173,17 @@ describe("놓친 혜택", () => {
     const excluded = tx({ amount: 20_000, occurredAt: "2026-11-01T09:00", counterparty: "보험사" });
     const previous = tx({ amount: 50_000, occurredAt: "2026-10-20T09:00" });
     expect(summary(run(50_000, [previous, excluded, first]))).toEqual([[excluded.id, 2_000, false], [first.id, 3_000, true]]);
+  });
+
+  it("실적으로 인정되지 않는 결제는 월 목표를 채우지 않는다", () => {
+    const tax = tx({ amount: 50_000, categoryId: TAX, occurredAt: "2026-11-01T10:00" });
+    const meal = tx({ amount: 50_000, occurredAt: "2026-11-02T10:00" });
+    const methods = [
+      card("a", benefits({ excludedCategoryIds: [TAX] }), { monthlyTargetAmount: 50_000 }),
+      card("b", benefits({ rules: [rule({ categoryIds: [FIN, FOOD] })] })),
+    ];
+    const report = benefitReport({ month: "2026-11", paymentMethods: methods, categories, transactions: [tax, meal] });
+    expect(report.missed.map((m) => [m.transaction.id, m.forTarget])).toEqual([[tax.id, false], [meal.id, true]]);
   });
 
   it("전월 실적이 모자라 받지 못한 혜택을 따로 알린다", () => {
