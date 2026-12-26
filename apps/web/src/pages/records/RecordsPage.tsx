@@ -9,6 +9,7 @@ import {
   isCheckCardPayment,
   type LedgerEntry,
   type MissedBenefit,
+  type NotifyExcludeReason,
   type Transaction,
   type TransactionKind,
   type YearMonth,
@@ -27,7 +28,7 @@ import { CardSettlementDialog } from "./CardSettlementDialog.tsx";
 import { RecordBudgets } from "../../components/RecordBudgets.tsx";
 import { useQueryClient } from "@tanstack/react-query";
 import { api } from "../../lib/api.ts";
-import { finishPendingRegistration, pendingKey, usePendingRegistrations, type PendingRegistration } from "../../lib/notifyPending.ts";
+import { excludeRegistration, finishPendingRegistration, pendingKey, usePendingRegistrations, type PendingRegistration } from "../../lib/notifyPending.ts";
 
 const KINDS: { kind: TransactionKind; label: string }[] = [
   { kind: "expense", label: "지출" },
@@ -127,7 +128,8 @@ export function RecordsPage() {
   async function onDone(saved: Transaction | null) {
     if (pendingItem && saved) {
       setFlashId(saved.id);
-      await advancePending("registered");
+      await finishPendingRegistration(qc, pendingItem, "registered");
+      await advancePending();
       return;
     }
     setPrefill(null);
@@ -141,16 +143,16 @@ export function RecordsPage() {
     }
   }
 
-  async function advancePending(status: "registered" | "excluded") {
+  async function advancePending() {
     if (!pendingItem) return;
-    await finishPendingRegistration(qc, pendingItem, status);
     let remaining = qc.getQueryData<PendingRegistration[]>(pendingKey);
     // 시스템 알림에서 바로 진입해 목록 조회보다 먼저 저장한 경우도 이어서 처리한다.
     if (!remaining?.length) {
       remaining = await api<PendingRegistration[]>("/api/notify/registrations").catch(() => remaining);
       if (remaining) qc.setQueryData(pendingKey, remaining);
     }
-    const next = remaining?.find((item) => item.id !== pendingItem.id);
+    // 취소 알림은 새 기록이 아니라서 입력 화면으로 잇지 않는다. 등록 대기함에서 따로 확인한다.
+    const next = remaining?.find((item) => item.id !== pendingItem.id && !item.isCancel);
     if (next) {
       navigate("/records", { replace: true, state: { prefill: { ...next.prefill, pendingId: next.id }, pending: next } });
     } else {
@@ -161,16 +163,16 @@ export function RecordsPage() {
     }
   }
 
-  async function excludePending() {
+  async function excludePending(reason: NotifyExcludeReason) {
     if (!pendingItem) return;
-    await api("/api/notify/registrations/exclude", { method: "POST", body: { id: pendingItem.id } });
-    await advancePending("excluded");
+    await excludeRegistration(qc, pendingItem, reason);
+    await advancePending();
   }
 
   const data = household.data;
   const canEdit = (t: Transaction | null) => !t || !data || canEditTransaction({ memberId: data.me.memberId, role: data.me.role }, t);
   const form = data && (
-    <EntryForm data={data} kind={kind} transaction={selected} prefill={selected ? null : prefill} canEdit={canEdit(selected)} suggestions={suggestions} onDone={onDone} onExclude={pendingItem && !selected ? excludePending : undefined} missed={missed.get(selected?.id ?? "")} />
+    <EntryForm data={data} kind={kind} transaction={selected} prefill={selected ? null : prefill} canEdit={canEdit(selected)} suggestions={suggestions} onDone={onDone} pending={selected ? null : pendingItem} onExclude={excludePending} missed={missed.get(selected?.id ?? "")} />
   );
   const formTitle = selected ? (canEdit(selected) ? "기록 수정" : "기록 보기") : pendingItem ? "대기 알림 등록" : "새 기록";
 
@@ -281,7 +283,7 @@ export function RecordsPage() {
       <button type="button" className="fab" aria-label="기록 추가" onClick={() => openEntry(null)}>
         <Plus size={28} aria-hidden="true" />
       </button>
-      {data && <EntrySheet open={!wide && sheetOpen} title={formTitle} onClose={() => setSheetOpen(false)} data={data} kind={kind} transaction={selected} prefill={selected ? null : prefill} canEdit={canEdit(selected)} suggestions={suggestions} onDone={onDone} onExclude={pendingItem && !selected ? excludePending : undefined} missed={missed.get(selected?.id ?? "")} />}
+      {data && <EntrySheet open={!wide && sheetOpen} title={formTitle} onClose={() => setSheetOpen(false)} data={data} kind={kind} transaction={selected} prefill={selected ? null : prefill} canEdit={canEdit(selected)} suggestions={suggestions} onDone={onDone} pending={selected ? null : pendingItem} onExclude={excludePending} missed={missed.get(selected?.id ?? "")} />}
       {settlementOpen && <CardSettlementDialog key={month} month={month} onClose={() => setSettlementOpen(false)} />}
     </>
   );

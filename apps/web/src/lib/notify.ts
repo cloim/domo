@@ -37,11 +37,15 @@ export interface CapturedNotification {
   eventAt?: number | null;
   eventKey?: string | null;
   duplicateCount?: number;
+  /** 서버가 아는 처리 상태. 아직 대기 건이 없으면 비어 있다. */
+  registration?: { status: "pending" | "registered" | "excluded"; transactionId: string | null; occurredAt: string | null } | null;
 }
 
 /** 등록 알림을 눌렀을 때 넘어오는 값 */
 export interface NotifyPrefill {
   pendingId?: string;
+  /** 이력에서 등록할 때의 원본 알림("기기 ID:알림 번호") */
+  notificationId?: string;
   kind: TransactionKind;
   amount: number;
   counterparty: string | null;
@@ -49,7 +53,9 @@ export interface NotifyPrefill {
   occurredAt: string;
   paymentMethodId: string | null;
   categoryId: string | null;
-  templateId: string;
+  /** 자동 인식한 값이면 null */
+  templateId: string | null;
+  installmentMonths?: number;
   sourcePackage: string;
 }
 

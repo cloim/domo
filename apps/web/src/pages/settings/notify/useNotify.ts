@@ -124,16 +124,21 @@ export function useSaveTemplates(src: NotifySource | null) {
   return { ...m, mutateAsync: (templates: NotifyTemplate[]) => m.mutateAsync({ templates }) };
 }
 
-export function useNotifications(src: NotifySource | null, packageName: string = "", limit = 100, refetch = false) {
+export function useNotifications(src: NotifySource | null, packageName: string = "", limit = 100, { refetch = false, withStates = false } = {}) {
   return useQuery({
     queryKey: notifyKeys.notifications(src, packageName, limit),
     enabled: !!src,
     refetchInterval: refetch ? 15_000 : false,
     queryFn: async (): Promise<CapturedNotification[]> => {
-      const items = src!.kind === "local"
-        ? (await DomoNotify.getNotifications({ deviceId: src!.deviceId, ...(packageName ? { packageName } : {}), limit })).notifications
-        : await api<CapturedNotification[]>(`/api/notify/devices/${src!.deviceId}/notifications?limit=${limit}${packageName ? `&packageName=${encodeURIComponent(packageName)}` : ""}`);
-      return groupNotificationHistory(items);
+      const remote = () => api<CapturedNotification[]>(`/api/notify/devices/${src!.deviceId}/notifications?limit=${limit}${packageName ? `&packageName=${encodeURIComponent(packageName)}` : ""}`);
+      if (src!.kind === "remote") return groupNotificationHistory(await remote());
+      const [{ notifications }, saved] = await Promise.all([
+        DomoNotify.getNotifications({ deviceId: src!.deviceId, ...(packageName ? { packageName } : {}), limit }),
+        // 처리 상태는 서버만 안다. 연결되지 않으면 상태 없이 원문만 보여준다.
+        withStates && src!.deviceId ? remote().catch(() => []) : [],
+      ]);
+      const states = new Map(saved.map((n) => [n.id, n.registration]));
+      return groupNotificationHistory(notifications.map((n) => ({ ...n, registration: states.get(n.id) ?? null })));
     },
   });
 }

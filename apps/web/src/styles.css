@@ -258,6 +258,20 @@ textarea.input { height: auto; min-height: 72px; padding: 10px 12px; resize: ver
 
 .badge { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 5px; background: var(--sunken); color: var(--ink-2); font-size: 11px; font-weight: 600; }
 .badge-accent { background: var(--accent-soft); color: var(--accent); }
+.badge-danger { background: var(--danger-soft); color: var(--danger); }
+.badge-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.badge-row:empty { display: none; }
+
+/* 한 번 눌러 고르는 후보 */
+.chip-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.chip { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 40px; padding: 4px 14px; border-radius: 999px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--line-strong); color: var(--ink); font-size: 14px; font-weight: 600; }
+.chip:hover { background: var(--hover); }
+.chip:disabled { opacity: 0.5; cursor: not-allowed; }
+.chip[aria-pressed="true"], .chip.is-likely { background: var(--accent-soft); box-shadow: inset 0 0 0 1.5px var(--accent); }
+.category-chip { flex: 1 1 0; justify-content: space-between; min-width: 104px; min-height: 48px; padding: 6px 12px; border-radius: var(--radius-sm); line-height: 1.25; text-align: left; word-break: keep-all; overflow-wrap: anywhere; }
+.category-chip small { color: var(--ink-2); font-size: 12px; font-weight: 400; }
+.category-chip > span > small { display: block; }
+.category-chip > .num { flex: none; white-space: nowrap; }
 
 .empty { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 56px 24px; color: var(--ink-3); text-align: center; }
 .empty strong { color: var(--ink-2); font-size: 16px; }
@@ -442,6 +456,11 @@ textarea.input { height: auto; min-height: 72px; padding: 10px 12px; resize: ver
 .entry-form-fields { display: contents; }
 .entry-form-foot { display: flex; gap: 8px; padding: 12px var(--panel-pad); border-top: 1px solid var(--line); }
 .entry-form-foot > .btn { flex: 1; }
+.entry-form-exclude { padding: 12px var(--panel-pad) 0; border-top: 1px solid var(--line); }
+.entry-form-exclude + .entry-form-foot { border-top: 0; }
+.exclude-reasons { display: flex; flex-direction: column; gap: 8px; }
+.readonly-note.pending-note { flex-direction: column; align-items: flex-start; }
+.pending-note .badge:not(.badge-accent) { background: var(--surface); }
 /* 밑줄 입력란이라 아래 여백이 밑줄과 숫자 사이 간격이다. */
 .amount-field { display: flex; align-items: baseline; gap: 6px; padding-bottom: 6px; border-bottom: 2px solid var(--line-strong); }
 .amount-field:focus-within { border-color: var(--accent); }
@@ -726,6 +745,16 @@ button.rank-row:hover { background: var(--hover); }
 .pending-notifications li + li { border-top: 1px solid var(--line); }
 .pending-notification { display: flex; flex-direction: column; gap: 8px; width: 100%; padding: 16px 8px; text-align: left; color: var(--ink); background: transparent; border: 0; cursor: pointer; overflow-wrap: anywhere; }
 .pending-notification:hover { background: var(--hover); }
+.pending-notification.is-static { cursor: default; }
+.pending-notification.is-static:hover { background: none; }
+.pending-item { display: flex; flex-direction: column; }
+.pending-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 0 8px 12px; }
+.pending-item > .exclude-reasons { padding: 0 8px 16px; }
+.pending-group { margin: 8px 0; padding: 4px 4px 0; border: 1px solid var(--line-strong); border-radius: var(--radius); }
+.pending-group > p { margin: 0; padding: 10px 8px 4px; color: var(--ink-2); font-size: 13px; }
+.pending-group > .pending-item + .pending-item { border-top: 1px solid var(--line); }
+.pending-notifications li.pending-group + li, .pending-notifications li + li.pending-group { border-top: 1px solid var(--line-strong); }
+.pending-notifications li.pending-group + li:not(.pending-group) { border-top: 0; }
 .pending-notification strong { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; }
 
 /* AI 연결 테스트 결과 */

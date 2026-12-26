@@ -1,4 +1,4 @@
-import { addMonths, monthRange, shiftMonth, type YearMonth, type Category, type DateRange, type MemberRole, type PaymentMethod, type Transaction, type TransactionInput } from "@domo/core";
+import { addMonths, monthRange, shiftMonth, type YearMonth, type Category, type DateRange, type MemberRole, type PaymentMethod, type SuggestionFeedback, type Transaction, type TransactionInput } from "@domo/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { api, session } from "./api.ts";
@@ -71,8 +71,8 @@ export function useSaveTransaction() {
     mutationKey: ["ledger-write"],
     networkMode: "always",
     // clientId 는 새 기록의 번호다. 응답을 못 받아 다시 저장해도 같은 기록이 두 번 생기지 않는다.
-    mutationFn: ({ id, input, pendingId, clientId }: { id?: string; input: TransactionInput; pendingId?: string; clientId: string }) =>
-      api<Transaction>(id ? `/api/transactions/${id}` : "/api/transactions", { method: id ? "PATCH" : "POST", body: id ? input : { ...input, clientId, ...(pendingId ? { pendingId } : {}) } }),
+    mutationFn: ({ id, input, pendingId, notificationId, feedback, clientId }: { id?: string; input: TransactionInput; pendingId?: string; notificationId?: string; feedback?: SuggestionFeedback; clientId: string }) =>
+      api<Transaction>(id ? `/api/transactions/${id}` : "/api/transactions", { method: id ? "PATCH" : "POST", body: id ? input : { ...input, ...feedback, clientId, ...(pendingId ? { pendingId } : notificationId ? { notificationId } : {}) } }),
     onMutate: async ({ id, input, clientId }) => {
       const identity = session.get();
       await qc.cancelQueries({ queryKey: ["transactions"] });
@@ -98,8 +98,9 @@ export function useSaveTransaction() {
         if (rows) qc.setQueryData(key, [...rows.filter((t) => t.id !== saved.id && t.id !== ctx?.optimistic.id), ...(overlaps(saved, key) ? [saved] : [])]);
       }
     },
-    onSettled: (_data, _err, _vars, ctx) => {
+    onSettled: (_data, _err, vars, ctx) => {
       if (!ctx || ctx.identity !== session.get()) return;
+      if (vars.notificationId) void qc.invalidateQueries({ queryKey: ["notify"] });
       void qc.invalidateQueries({ predicate: (q) => q.queryKey[0] === "transactions" && !!ctx && (overlaps(ctx.optimistic, q.queryKey) || !!ctx.previous && overlaps(ctx.previous, q.queryKey)) });
       for (const key of ["suggestions", "budgets", "search"]) void qc.invalidateQueries({ queryKey: [key] });
     },

@@ -5,7 +5,9 @@ import {
   nowLocalDateTime,
   splitInstallment,
   transactionInputSchema,
+  type CategorySuggestions,
   type MissedBenefit,
+  type NotifyExcludeReason,
   type Transaction,
   type TransactionInput,
   type TransactionKind,
@@ -13,12 +15,15 @@ import {
 import { Loader2, Lock, Repeat, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import { useDialog } from "../../components/Dialogs.tsx";
+import { ExcludeReasons } from "../../components/ExcludeReasons.tsx";
+import { PendingBadges } from "../../components/NotifyStatus.tsx";
 import SelectControl from "../../components/SelectControl/index.ts";
 import { Sheet } from "../../components/Sheet.tsx";
 import { formatWon } from "../../lib/format.ts";
 import { useNumericInputMode } from "../../lib/useMedia.ts";
 import { api } from "../../lib/api.ts";
 import { anyBenefits } from "../../lib/benefits.ts";
+import { likelyExcludeReason, type PendingRegistration } from "../../lib/notifyPending.ts";
 import { useDeleteTransaction, useSaveTransaction, type HouseholdData } from "../../lib/queries.ts";
 import { CardTip, MissedTip } from "./CardTip.tsx";
 
@@ -27,7 +32,7 @@ const MAX_SUGGESTIONS = 30;
 const LAST_METHOD_KEY = "domo.lastPaymentMethod";
 const KIND_LABEL = { expense: "지출", income: "수입" } as const;
 
-export type EntryPrefill = Omit<Pick<Transaction, "kind" | "amount" | "counterparty" | "memo" | "occurredAt" | "paymentMethodId">, "counterparty"> & { counterparty: string | null; categoryId: string | null; pendingId?: string };
+export type EntryPrefill = Omit<Pick<Transaction, "kind" | "amount" | "counterparty" | "memo" | "occurredAt" | "paymentMethodId">, "counterparty"> & { counterparty: string | null; categoryId: string | null; installmentMonths?: number; pendingId?: string; notificationId?: string };
 
 export interface Suggestion {
   counterparty: string;
@@ -46,7 +51,9 @@ export interface EntryFormProps {
   canEdit: boolean;
   suggestions: Suggestion[];
   onDone: (saved: Transaction | null) => void | Promise<void>;
-  onExclude?: () => Promise<void>;
+  /** 등록 대기함에서 온 알림. 있으면 상태를 알리고 제외할 수 있게 한다. */
+  pending?: PendingRegistration | null;
+  onExclude?: (reason: NotifyExcludeReason) => Promise<void>;
   /** 저장된 기록이 놓친 카드 혜택 */
   missed?: MissedBenefit;
   /** 저장하지 않은 입력이 있는지 알린다. */
@@ -61,7 +68,7 @@ function readLastMethod() {
   }
 }
 
-export function EntryForm({ data, kind: initialKind, transaction, prefill = null, canEdit, suggestions, onDone, onExclude, missed, onDirtyChange }: EntryFormProps) {
+export function EntryForm({ data, kind: initialKind, transaction, prefill = null, canEdit, suggestions, onDone, pending = null, onExclude, missed, onDirtyChange }: EntryFormProps) {
   const dialog = useDialog();
   const save = useSaveTransaction();
   const remove = useDeleteTransaction();
@@ -83,7 +90,7 @@ export function EntryForm({ data, kind: initialKind, transaction, prefill = null
       kind: k,
       amount: src ? String(src.amount) : "",
       paymentMethodId: transaction ? transaction.paymentMethodId : k === "income" ? null : (prefill?.paymentMethodId ?? defaultMethod()),
-      installmentMonths: transaction?.installmentMonths ?? 1,
+      installmentMonths: transaction?.installmentMonths ?? prefill?.installmentMonths ?? 1,
       counterparty: src?.counterparty ?? "",
       memo: src?.memo ?? "",
       categoryId: src?.categoryId ?? null,
@@ -101,10 +108,19 @@ export function EntryForm({ data, kind: initialKind, transaction, prefill = null
   const [categoryId, setCategoryId] = useState<string | null>(first.categoryId);
   /** 새 기록에서 사용자가 분류를 직접 고르기 전까지는 입력값에 맞춰 분류를 계속 추천한다. */
   const [autoCategory, setAutoCategory] = useState(!transaction && !first.categoryId);
+  const autoCategoryRef = useRef(autoCategory);
+  autoCategoryRef.current = autoCategory;
+  /** 마지막으로 받은 추천과 그때의 입력값. 입력을 더 고친 뒤에는 추천 기록으로 남기지 않는다. */
+  const [suggestion, setSuggestion] = useState<{ key: string; data: CategorySuggestions } | null>(null);
+  /** 거래처 추천 목록에서 고른 분류. 확신이 낮은 추천이 와도 지우지 않는다. */
+  const picked = useRef<{ counterparty: string; categoryId: string } | null>(null);
+  /** 폼을 새로 채운 횟수. 다음 알림의 내용이 앞 알림과 같아도 추천을 다시 받는다. */
+  const [formRound, setFormRound] = useState(0);
   const methodTouched = useRef(false);
   const [occurredAt, setOccurredAt] = useState(first.occurredAt);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [excluding, setExcluding] = useState(false);
+  const [excludeOpen, setExcludeOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const isSaving = submitting || save.isPending;
   /** 새 기록의 번호. 저장이 확인될 때까지 유지해 다시 눌러도 하나만 저장한다. */
@@ -125,6 +141,10 @@ export function EntryForm({ data, kind: initialKind, transaction, prefill = null
     setCategoryId(v.categoryId);
     setAutoCategory(!transaction && !v.categoryId);
     methodTouched.current = false;
+    picked.current = null;
+    setSuggestion(null);
+    setFormRound((n) => n + 1);
+    setExcludeOpen(false);
     setOccurredAt(v.occurredAt);
     setErrors({});
   }
@@ -141,38 +161,59 @@ export function EntryForm({ data, kind: initialKind, transaction, prefill = null
   );
   useEffect(() => onDirtyChange?.(dirty), [dirty, onDirtyChange]);
 
-  // 금액, 거래처, 내용이 바뀌면 지난 기록과 키워드로 분류를 다시 추천한다. 알림에서 온 값은 지출수단도 채운다.
+  const usable = (id: string | null | undefined): id is string => !!id && data.categories.some((c) => c.id === id && !c.archived);
+  function choose(id: string | null) {
+    setParentId(parentOf(id));
+    setCategoryId(id);
+  }
+
+  // 금액, 거래처, 내용이 바뀌면 분류 후보를 다시 받는다. 확신이 높을 때만 먼저 골라 두고, 아니면 후보에서 고르게 한다.
+  // 템플릿이 정해 준 분류는 그대로 둔다. 알림에서 온 값은 지출수단도 채운다.
   const amountNumber = Number(amount) || 0;
+  const suggestable = !transaction && !(prefill?.categoryId && prefill.kind === kind);
+  const suggestKey = JSON.stringify([kind, counterparty.trim(), memo.trim(), amountNumber]);
   useEffect(() => {
-    if (transaction || !autoCategory) return;
+    if (!suggestable) return;
     const cp = counterparty.trim();
     const description = memo.trim();
-    if (!cp && !description) return;
+    if (!cp && !description) {
+      setSuggestion(null);
+      return;
+    }
     let cancelled = false;
     const timer = setTimeout(() => {
       const query = new URLSearchParams({ kind });
       if (cp) query.set("counterparty", cp.slice(0, 60));
       if (description) query.set("memo", description.slice(0, 200));
       if (amountNumber > 0) query.set("amount", String(amountNumber));
-      api<{ categoryId: string | null; paymentMethodId: string | null }>(`/api/transactions/suggest?${query}`)
+      if (kind === "expense" && paymentMethodId) query.set("paymentMethodId", paymentMethodId);
+      if (occurredAt) query.set("occurredAt", occurredAt);
+      api<CategorySuggestions>(`/api/transactions/suggest?${query}`)
         .then((s) => {
           if (cancelled) return;
-          if (s.categoryId && data.categories.some((c) => c.id === s.categoryId && !c.archived)) {
-            setParentId(parentOf(s.categoryId));
-            setCategoryId(s.categoryId);
+          const top3 = (s.top3 ?? []).filter((c) => usable(c.categoryId));
+          setSuggestion(top3.length ? { key: suggestKey, data: { ...s, top3 } } : null);
+          if (autoCategoryRef.current) {
+            if (s.autoSelectRecommended && usable(s.categoryId)) choose(s.categoryId);
+            else if (picked.current?.counterparty !== cp) choose(null);
           }
           if (kind === "expense" && prefill && !prefill.paymentMethodId && !methodTouched.current && s.paymentMethodId && activeMethods.some((m) => m.id === s.paymentMethodId && !m.archived)) {
             setPaymentMethodId(s.paymentMethodId);
           }
         })
-        .catch(() => {}); // 추천은 없어도 직접 고르면 된다.
+        .catch(() => {
+          // 서버에 연결되지 않으면 받아 둔 거래처 목록에서 이름이 같은 기록의 분류를 쓴다. 없어도 직접 고르면 된다.
+          if (cancelled || !autoCategoryRef.current) return;
+          const hit = kindSuggestions.find((s) => s.counterparty === cp);
+          if (usable(hit?.categoryId)) choose(hit.categoryId);
+        });
     }, 250);
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [transaction?.id, autoCategory, kind, counterparty, memo, amountNumber]);
+  }, [transaction?.id, suggestable, formRound, kind, counterparty, memo, amountNumber]);
 
   const visible = (c: { archived: boolean; id: string }) => !c.archived || c.id === categoryId || c.id === parentId;
   const parents = data.categories.filter((c) => c.kind === kind && !c.parentId && visible(c));
@@ -201,6 +242,8 @@ export function EntryForm({ data, kind: initialKind, transaction, prefill = null
     setParentId(null);
     setCategoryId(null);
     setAutoCategory(!transaction);
+    setSuggestion(null);
+    picked.current = null;
     setPaymentMethodId(next === "expense" ? defaultMethod() : null);
     setInstallmentMonths(1);
   }
@@ -213,19 +256,14 @@ export function EntryForm({ data, kind: initialKind, transaction, prefill = null
     setCategoryId(kids.length === 1 ? kids[0]!.id : null);
   }
 
-  function onCounterparty(value: string) {
+  function pickSuggestion(value: string) {
     setCounterparty(value);
     const hit = kindSuggestions.find((s) => s.counterparty === value);
-    if (hit && autoCategory && data.categories.some((c) => c.id === hit.categoryId && !c.archived)) {
-      setParentId(parentOf(hit.categoryId));
-      setCategoryId(hit.categoryId);
-    }
-  }
-
-  function pickSuggestion(value: string) {
-    onCounterparty(value);
-    const hit = kindSuggestions.find((s) => s.counterparty === value);
     if (hit) {
+      if (autoCategory && usable(hit.categoryId)) {
+        picked.current = { counterparty: value.trim(), categoryId: hit.categoryId };
+        choose(hit.categoryId);
+      }
       if (kind === "expense" && data.paymentMethods.some((m) => m.id === hit.paymentMethodId && !m.archived)) {
         methodTouched.current = true;
         setPaymentMethodId(hit.paymentMethodId);
@@ -262,7 +300,9 @@ export function EntryForm({ data, kind: initialKind, transaction, prefill = null
     }
     setSubmitting(true);
     try {
-      const saved = await save.mutateAsync({ id: transaction?.id, input: parsed.data, pendingId: prefill?.pendingId, clientId: clientId.current });
+      const top = suggestion?.key === suggestKey ? suggestion.data.top3[0] : undefined;
+      const feedback = top && { suggestedCategoryId: top.categoryId, suggestedConfidence: top.confidence, suggestionVersion: suggestion!.data.modelVersion };
+      const saved = await save.mutateAsync({ id: transaction?.id, input: parsed.data, pendingId: prefill?.pendingId, notificationId: prefill?.notificationId, feedback, clientId: clientId.current });
       if (parsed.data.paymentMethodId) {
         try { localStorage.setItem(LAST_METHOD_KEY, parsed.data.paymentMethodId); } catch { /* 저장소를 못 쓰면 다음 기본값만 달라진다. */ }
       }
@@ -293,6 +333,9 @@ export function EntryForm({ data, kind: initialKind, transaction, prefill = null
     }
   }
 
+  const candidates = suggestable ? (suggestion?.data.top3 ?? []) : [];
+  const autoSelected = autoCategory && suggestion?.data.autoSelectRecommended && candidates[0]?.categoryId === categoryId ? candidates[0] : null;
+  const percent = (v: number) => `${Math.round(v * 100)}%`;
   const author = transaction && data.members.find((m) => m.id === transaction.memberId);
 
   return (
@@ -308,6 +351,14 @@ export function EntryForm({ data, kind: initialKind, transaction, prefill = null
           {transaction?.recurringId && canEdit && (
             <div className="readonly-note">
               <Repeat size={15} aria-hidden="true" /> 고정지출에서 자동으로 만든 기록이에요. 여기서 고치면 이 기록만 바뀝니다.
+            </div>
+          )}
+          {pending && (pending.duplicateGroupId || pending.detectionSource === "heuristic") && (
+            <div className="readonly-note pending-note" role="note">
+              <PendingBadges item={pending} />
+              <span>
+                {pending.duplicateRegistered ? "다른 앱의 알림으로 이미 기록한 거래일 수 있어요. 같은 거래라면 제외해 주세요." : pending.duplicateGroupId ? "다른 앱에서도 같은 금액의 알림이 왔어요. 하나만 기록하고 나머지는 제외해 주세요." : "알림 내용에서 자동으로 채웠어요. 금액과 거래처를 확인해 주세요."}
+              </span>
             </div>
           )}
           {!transaction && (
@@ -412,7 +463,7 @@ export function EntryForm({ data, kind: initialKind, transaction, prefill = null
                 aria-invalid={!!errors.counterparty}
                 value={counterparty}
                 onFocus={() => { setSuggestionsOpen(true); setSuggestionIndex(-1); }}
-                onChange={(e) => { onCounterparty(e.target.value); setSuggestionsOpen(true); setSuggestionIndex(-1); }}
+                onChange={(e) => { setCounterparty(e.target.value); setSuggestionsOpen(true); setSuggestionIndex(-1); }}
                 onKeyDown={(e) => {
                   if (e.key === "Escape" && suggestionsOpen) {
                     e.preventDefault();
@@ -454,10 +505,23 @@ export function EntryForm({ data, kind: initialKind, transaction, prefill = null
 
           <div className="field">
             <span className="field-label">
-              <span>
-                분류 {autoCategory && categoryId && !transaction && <span className="field-optional">(자동 지정)</span>}
-              </span>
+              <span>분류</span>
+              {autoSelected && <span className="badge badge-accent">확신 {percent(autoSelected.confidence)}</span>}
             </span>
+            {candidates.length > 0 && (
+              <div className="chip-row" role="group" aria-label="분류 추천">
+                {candidates.map((c) => {
+                  const leaf = data.categories.find((x) => x.id === c.categoryId)!;
+                  const parent = data.categories.find((x) => x.id === leaf.parentId);
+                  return (
+                    <button key={c.categoryId} type="button" className="chip category-chip" aria-pressed={categoryId === c.categoryId} aria-label={`${parent?.name ?? ""} ${leaf.name}, 가능성 ${percent(c.confidence)}`} onClick={() => { setAutoCategory(false); choose(c.categoryId); }}>
+                      <span><small>{parent?.name}</small>{leaf.name}</span>
+                      <small className="num">{percent(c.confidence)}</small>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
             <div className="form-row">
               <SelectControl aria-label="대분류" className={parentId ? "" : "is-placeholder"} value={parentId ?? ""} aria-invalid={!!errors.categoryId && !parentId} onChange={(e) => pickParent(e.target.value)}>
                 <option value="" disabled>
@@ -507,24 +571,29 @@ export function EntryForm({ data, kind: initialKind, transaction, prefill = null
         />
       )}
 
+      {pending && onExclude && !transaction && excludeOpen && (
+        <div className="entry-form-exclude">
+          <ExcludeReasons
+            likely={likelyExcludeReason(pending)}
+            disabled={excluding || isSaving}
+            onPick={async (reason) => {
+              setExcluding(true);
+              try {
+                await onExclude(reason);
+                setExcludeOpen(false);
+              } catch (err) {
+                await dialog.alert("제외하지 못했습니다", (err as Error).message);
+              } finally {
+                setExcluding(false);
+              }
+            }}
+          />
+        </div>
+      )}
       {canEdit && (
         <div className="entry-form-foot">
-          {onExclude && !transaction && (
-            <button
-              type="button"
-              className="btn btn-ghost"
-              disabled={excluding || isSaving}
-              onClick={async () => {
-                setExcluding(true);
-                try {
-                  await onExclude();
-                } catch (err) {
-                  await dialog.alert("제외하지 못했습니다", (err as Error).message);
-                } finally {
-                  setExcluding(false);
-                }
-              }}
-            >
+          {pending && onExclude && !transaction && (
+            <button type="button" className="btn btn-ghost" disabled={excluding || isSaving} aria-expanded={excludeOpen} onClick={() => setExcludeOpen(!excludeOpen)}>
               {excluding ? "제외 중" : "제외하기"}
             </button>
           )}

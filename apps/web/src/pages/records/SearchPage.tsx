@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { useOutletContext } from "react-router";
+import { useOutletContext, useSearchParams } from "react-router";
 import { canEditTransaction, type Transaction } from "@domo/core";
 import { TopBar } from "../../components/AppShell.tsx";
 import SelectControl from "../../components/SelectControl/SelectControl.tsx";
@@ -12,10 +12,13 @@ export function SearchPage() {
   const me = useOutletContext<Me>();
   const household = useHousehold();
   const suggestions = useSuggestions();
-  const [text, setText] = useState("");
+  // 취소 알림의 원래 기록 찾기처럼 다른 화면이 조건을 넘길 수 있다.
+  const [params] = useSearchParams();
+  const amountParam = (key: string) => (params.get(key) ?? "").replace(/\D/g, "").slice(0, 11);
+  const [text, setText] = useState(() => (params.get("q") ?? "").slice(0, 100));
   const [member, setMember] = useState("");
-  const [min, setMin] = useState("");
-  const [max, setMax] = useState("");
+  const [min, setMin] = useState(() => amountParam("min"));
+  const [max, setMax] = useState(() => amountParam("max"));
   const [selected, setSelected] = useState<Transaction | null>(null);
   // 입력이 잠시 멈추면 찾는다.
   const [filters, setFilters] = useState<SearchFilters>({ text, member, min, max });
