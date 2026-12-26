@@ -1,6 +1,8 @@
-import type { CardBenefits } from "@domo/core";
+import { categoryModelModes, notifyDetectionSources, notifyTxTypes, type CardBenefits, type CategoryModelArtifact, type NotifyExcludeReason } from "@domo/core";
 import { sql } from "drizzle-orm";
-import { bigint, bigserial, boolean, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid, type AnyPgColumn } from "drizzle-orm/pg-core";
+import { bigint, bigserial, boolean, customType, index, integer, jsonb, pgTable, primaryKey, real, text, timestamp, uniqueIndex, uuid, type AnyPgColumn } from "drizzle-orm/pg-core";
+
+const bytea = customType<{ data: Buffer; driverData: Buffer }>({ dataType: () => "bytea" });
 
 const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
 
@@ -80,7 +82,15 @@ export const notifyRegistrations = pgTable("notify_registrations", {
   prefillEnc: text("prefill_enc").notNull(),
   status: text("status", { enum: ["pending", "registered", "excluded"] }).notNull().default("pending"),
   transactionId: uuid("transaction_id"),
-}, (t) => [index("notify_registrations_device_status_idx").on(t.deviceId, t.status)]);
+  /** 기록하지 않고 넘긴 까닭 */
+  excludeReason: text("exclude_reason").$type<NotifyExcludeReason>(),
+  /** 사용자 템플릿으로 만들었는지, 무설정 자동 인식으로 만들었는지 */
+  detectionSource: text("detection_source", { enum: notifyDetectionSources }).notNull().default("template"),
+  /** 거래 유형. 취소와 부분취소는 지출로 기록하지 못하게 막는다. 이전 대기 건은 비어 있다. */
+  txType: text("tx_type", { enum: notifyTxTypes }),
+  /** 여러 앱이 같은 거래를 알려 준 것으로 보이면 같은 값을 갖는다. 먼저 온 대기 건의 id */
+  duplicateGroupId: text("duplicate_group_id"),
+}, (t) => [index("notify_registrations_device_status_idx").on(t.deviceId, t.status), index("notify_registrations_device_posted_idx").on(t.deviceId, t.postedAt)]);
 
 /** 모든 가계 데이터의 소유 단위. 이후 자산 모듈도 이 단위에 붙인다. */
 export const households = pgTable("households", {
@@ -162,6 +172,23 @@ export const categories = pgTable("categories", {
   createdAt: createdAt(),
 });
 
+/** 가계별로 학습한 분류 추천 모델. 어휘에 상호 조각이 들어 있어 저장소나 이미지가 아니라 여기에만 둔다. */
+export const categoryModels = pgTable(
+  "category_models",
+  {
+    householdId: uuid("household_id").notNull().references(() => households.id, { onDelete: "cascade" }),
+    mode: text("mode", { enum: categoryModelModes }).notNull(),
+    version: text("version").notNull(),
+    trainedAt: timestamp("trained_at", { withTimezone: true }).notNull(),
+    /** 학습 스크립트가 낸 요약 지표 */
+    metrics: jsonb("metrics").$type<CategoryModelArtifact["metrics"]>().notNull(),
+    /** gzip 으로 줄인 모델 JSON */
+    payload: bytea("payload").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.householdId, t.mode] })],
+);
+
 /** 매월 결제일에 지출 기록을 만드는 고정지출 */
 export const recurringExpenses = pgTable("recurring_expenses", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -215,6 +242,13 @@ export const transactions = pgTable(
     recurringId: uuid("recurring_id").references((): AnyPgColumn => recurringExpenses.id, { onDelete: "set null" }),
     settlementMethodId: uuid("settlement_method_id").references(() => paymentMethods.id),
     settlementMonth: text("settlement_month"),
+    /**
+     * 저장할 때 화면에 보였던 1순위 추천. 분류를 고쳐도 바꾸지 않아 category_id(최종 확정값)와 비교할 수 있다.
+     * 분류를 지워도 기록이 남도록 외래 키를 두지 않는다.
+     */
+    suggestedCategoryId: uuid("suggested_category_id"),
+    suggestedConfidence: real("suggested_confidence"),
+    suggestionVersion: text("suggestion_version"),
     createdAt: createdAt(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => sql`now()`),
   },

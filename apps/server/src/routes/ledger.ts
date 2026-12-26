@@ -16,19 +16,27 @@ import {
   monthRange,
   performanceRange,
   isRealDate,
-  suggestCategory,
+  isRealDateTime,
+  isCancelType,
+  suggestCategories,
+  suggestionFeedbackSchema,
   type CardSettlement,
+  type CategorizeInput,
   type YearMonth,
   type PaymentMethodInput,
+  type SuggestionFeedback,
   type Transaction,
   type TransactionInput,
 } from "@domo/core";
 import { and, count, desc, eq, gte, isNull, lte, or, sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
+import type { CategoryModelStore } from "../category-models.ts";
 import type { Db } from "../db/client.ts";
 import { categories, householdMembers, paymentMethods, recurringExpenses, transactions, notifyDevices, notifyRegistrations } from "../db/schema.ts";
+import type { Config } from "../config.ts";
 import { HttpError, parse, requireMember, userIdOf, type MemberRow } from "../http.ts";
+import { notificationIdSchema, registrationForNotification } from "../notify-registrations.ts";
 
 const day = z.string().refine(isRealDate, "날짜를 다시 확인해 주세요.");
 const rangeSchema = z.object({ start: day, end: day });
@@ -60,7 +68,9 @@ const toDto = (t: typeof transactions.$inferSelect) => ({
   settlementMethodId: t.settlementMethodId,
 });
 
-export async function ledgerRoutes(app: FastifyInstance, { db }: { db: Db }) {
+const localDateTime = z.string().refine(isRealDateTime, "일시를 다시 확인해 주세요.");
+
+export async function ledgerRoutes(app: FastifyInstance, { db, models, config }: { db: Db; models: CategoryModelStore; config: Config }) {
   async function settlementCandidates(executor: Pick<Db, "select">, householdId: string, month: YearMonth) {
     const methods = await executor.select().from(paymentMethods).where(eq(paymentMethods.householdId, householdId));
     const cats = (await executor.select().from(categories).where(eq(categories.householdId, householdId))).map((c) => ({ ...c, archived: !!c.archivedAt }));
@@ -220,9 +230,9 @@ export async function ledgerRoutes(app: FastifyInstance, { db }: { db: Db }) {
     return [...found.values()].sort((a, b) => b.frequency - a.frequency || b.recent.localeCompare(a.recent));
   });
 
-  /** 입력 중인 금액, 거래처, 내용으로 분류를 추천한다. 지난 기록을 먼저 보고 없으면 키워드로 찾는다. */
-  async function suggestFor(householdId: string, input: Pick<Transaction, "kind"> & { counterparty?: string; memo?: string; amount?: number }) {
-    const [history, cats] = await Promise.all([
+  /** 입력 중인 금액, 거래처, 내용으로 분류 후보를 추천한다. 가계의 모델이 있으면 지난 기록, 키워드와 섞고 없으면 둘만 본다. */
+  async function suggestFor(householdId: string, input: CategorizeInput) {
+    const [history, cats, model] = await Promise.all([
       db
         .select({
           kind: transactions.kind,
@@ -238,8 +248,9 @@ export async function ledgerRoutes(app: FastifyInstance, { db }: { db: Db }) {
         .orderBy(desc(transactions.occurredAt))
         .limit(3000),
       db.select().from(categories).where(eq(categories.householdId, householdId)),
+      models.get(householdId, !!input.memo),
     ]);
-    return suggestCategory(input, history, cats.map((c) => ({ ...c, archived: !!c.archivedAt })));
+    return suggestCategories(input, history, cats.map((c) => ({ ...c, archived: !!c.archivedAt })), { model });
   }
 
   app.get("/api/transactions/suggest", async (req) => {
@@ -250,49 +261,76 @@ export async function ledgerRoutes(app: FastifyInstance, { db }: { db: Db }) {
         counterparty: z.string().trim().max(60).optional(),
         memo: z.string().trim().max(200).optional(),
         amount: z.coerce.number().int().min(0).max(100_000_000_000).optional(),
+        // 학습한 모델만 쓴다. 이전 버전 앱은 보내지 않는다.
+        paymentMethodId: z.string().uuid().optional(),
+        occurredAt: localDateTime.optional(),
       }).refine((v) => !!v.counterparty || !!v.memo, "거래처나 내용을 입력해 주세요."),
       req.query,
     );
-    return (await suggestFor(me.householdId, input)) ?? { categoryId: null, paymentMethodId: null, source: null };
+    return (await suggestFor(me.householdId, input)) ?? { categoryId: null, paymentMethodId: null, source: null, top3: [], confidence: 0, modelVersion: null, autoSelectRecommended: false };
   });
+
+  /** 추천 기록은 저장을 막지 않는다. 우리 가계의 분류가 아니면 남기지 않는다. */
+  async function feedbackValues(householdId: string, f: SuggestionFeedback) {
+    if (!f.suggestedCategoryId) return {};
+    const [known] = await db.select({ id: categories.id }).from(categories).where(and(eq(categories.id, f.suggestedCategoryId), eq(categories.householdId, householdId)));
+    return known ? { suggestedCategoryId: known.id, suggestedConfidence: f.suggestedConfidence ?? null, suggestionVersion: f.suggestionVersion ?? null } : {};
+  }
 
   app.post("/api/transactions", async (req) => {
     const me = await requireMember(db, req);
-    const { pendingId, clientId, ...input } = parse(transactionInputSchema.safeExtend({
+    const { pendingId, notificationId, clientId, suggestedCategoryId, suggestedConfidence, suggestionVersion, ...input } = parse(transactionInputSchema.safeExtend({
+      ...suggestionFeedbackSchema.shape,
       pendingId: z.string().min(1).max(101).optional(),
+      // 알림 이력에서 등록할 때의 원본 알림. "기기 ID:기기 안의 알림 번호"
+      notificationId: notificationIdSchema.optional(),
       // 화면이 만든 기록 번호. 응답을 못 받아 다시 보내도 같은 기록 하나만 남는다.
       clientId: z.string().uuid().optional(),
     }), req.body);
     await assertRefs(me, input);
-    if (pendingId) return db.transaction(async (tx) => {
+    const values = { ...input, ...(await feedbackValues(me.householdId, { suggestedCategoryId, suggestedConfidence, suggestionVersion })) };
+    if (pendingId || notificationId) return db.transaction(async (tx) => {
+      const userId = userIdOf(req);
+      // 대기 건 없이 이력에서 바로 등록하면 원본 알림의 대기 건을 찾거나 만들어 거래와 잇는다.
+      const id = pendingId ?? await registrationForNotification(tx, config, userId, notificationId!, input);
+      // 원본 이력이 이미 정리되었으면 이을 대상이 없으므로 기록만 남긴다.
+      if (!id) return toDto(await insertTransaction(tx, me, values, clientId));
       // 같은 알림을 PC와 휴대폰에서 동시에 처리해도 거래는 하나만 만든다.
       const [pending] = await tx.select({ registration: notifyRegistrations }).from(notifyRegistrations)
         .innerJoin(notifyDevices, eq(notifyDevices.id, notifyRegistrations.deviceId))
-        .where(and(eq(notifyRegistrations.id, pendingId), eq(notifyDevices.userId, userIdOf(req))))
+        .where(and(eq(notifyRegistrations.id, id), eq(notifyDevices.userId, userId)))
         .for("update", { of: notifyRegistrations });
       if (!pending) throw new HttpError(404, "대기 건을 찾을 수 없습니다.");
       const r = pending.registration;
       if (r.status === "registered" && r.transactionId) {
         const [saved] = await tx.select().from(transactions).where(and(eq(transactions.id, r.transactionId), eq(transactions.householdId, me.householdId)));
-        if (saved) return toDto(saved);
+        // 이력에서 다시 등록할 때는 같은 요청의 재전송만 받아 준다. 이미 만든 기록을 새 기록처럼 보이지 않게 한다.
+        if (saved && (pendingId || saved.id === clientId)) return toDto(saved);
+        if (saved) throw new HttpError(409, "이미 기록한 알림입니다. 입출기록에서 확인해 주세요.");
       }
-      if (r.status !== "pending") throw new HttpError(409, "이미 처리된 알림입니다. 대기 목록을 새로 확인해 주세요.");
-      const [saved] = await tx.insert(transactions).values({ ...input, householdId: me.householdId, memberId: me.id }).returning();
-      await tx.update(notifyRegistrations).set({ status: "registered", transactionId: saved!.id }).where(eq(notifyRegistrations.id, pendingId));
-      return toDto(saved!);
+      // 이력에서는 제외했거나 기록을 지운 알림도 다시 등록할 수 있다.
+      if (pendingId && r.status !== "pending") throw new HttpError(409, "이미 처리된 알림입니다. 대기 목록을 새로 확인해 주세요.");
+      if (isCancelType(r.txType) && input.kind === "expense") throw new HttpError(400, "취소 알림은 지출로 기록할 수 없습니다. 원래 기록을 고치거나 지워 주세요.");
+      const saved = await insertTransaction(tx, me, values, pendingId ? undefined : clientId);
+      await tx.update(notifyRegistrations).set({ status: "registered", transactionId: saved.id, excludeReason: null }).where(eq(notifyRegistrations.id, id));
+      return toDto(saved);
     });
+    return toDto(await insertTransaction(db, me, values, clientId));
+  });
+
+  async function insertTransaction(executor: Pick<Db, "insert">, me: MemberRow, input: TransactionInput & SuggestionFeedback, clientId?: string) {
     const values = { ...input, householdId: me.householdId, memberId: me.id };
     const [row] = clientId
-      ? await db.insert(transactions).values({ ...values, id: clientId }).onConflictDoUpdate({
+      ? await executor.insert(transactions).values({ ...values, id: clientId }).onConflictDoUpdate({
         // 첫 요청이 저장된 뒤 내용을 고쳐 다시 보냈다면 마지막 내용을 남긴다. 다른 구성원의 기록은 건드리지 않는다.
         target: transactions.id,
         set: input,
         setWhere: and(eq(transactions.householdId, me.householdId), eq(transactions.memberId, me.id)),
       }).returning()
-      : await db.insert(transactions).values(values).returning();
+      : await executor.insert(transactions).values(values).returning();
     if (!row) throw new HttpError(409, "저장하지 못했습니다. 화면을 새로 열고 다시 시도해 주세요.");
-    return toDto(row);
-  });
+    return row;
+  }
 
   app.patch<{ Params: { id: string } }>("/api/transactions/:id", async (req) => {
     const me = await requireMember(db, req);

@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import Fastify, { type FastifyInstance } from "fastify";
@@ -11,6 +12,7 @@ import type { Config } from "./config.ts";
 import { createDb, runMigrations } from "./db/client.ts";
 import { generateRecurring } from "./routes/recurring.ts";
 import { nowLocalDateTime } from "@domo/core";
+import modelFixture from "../../../packages/core/fixtures/category-model.json" with { type: "json" };
 
 const { db, close } = createDb(process.env.TEST_DATABASE_URL ?? "postgres://domo:domo@localhost:5434/domo_test");
 let app: FastifyInstance;
@@ -103,13 +105,13 @@ describe("가계부 API", () => {
 
     // 같은 거래처의 최근 기록으로 분류와 지출수단을 추천한다.
     const suggest = async (query: Record<string, string>) => (await member("GET", `/api/transactions/suggest?${new URLSearchParams({ kind: "expense", ...query })}`)).json();
-    expect(await suggest({ counterparty: "이마트" })).toEqual({ categoryId: grocery.id, paymentMethodId: card.id, source: "history" });
-    expect(await suggest({ counterparty: "이마트 성수점", amount: "90000" })).toEqual({ categoryId: grocery.id, paymentMethodId: card.id, source: "history" });
+    expect(await suggest({ counterparty: "이마트" })).toMatchObject({ categoryId: grocery.id, paymentMethodId: card.id, source: "history" });
+    expect(await suggest({ counterparty: "이마트 성수점", amount: "90000" })).toMatchObject({ categoryId: grocery.id, paymentMethodId: card.id, source: "history" });
     // 거래처가 처음이어도 지난 내용이나 키워드로 찾는다.
     expect(await suggest({ counterparty: "처음 가본 곳", memo: "주간 장보기" })).toMatchObject({ categoryId: grocery.id, source: "history" });
     const delivery = base.categories.find((c: { parentId: string; name: string }) => c.parentId === food.id && c.name === "배달");
-    expect(await suggest({ counterparty: "배달의민족" })).toEqual({ categoryId: delivery.id, paymentMethodId: null, source: "keyword" });
-    expect(await suggest({ counterparty: "없는곳" })).toEqual({ categoryId: null, paymentMethodId: null, source: null });
+    expect(await suggest({ counterparty: "배달의민족" })).toMatchObject({ categoryId: delivery.id, paymentMethodId: null, source: "keyword" });
+    expect(await suggest({ counterparty: "없는곳" })).toEqual({ categoryId: null, paymentMethodId: null, source: null, top3: [], confidence: 0, modelVersion: null, autoSelectRecommended: false });
     expect((await member("GET", "/api/transactions/suggest?kind=expense")).statusCode).toBe(400);
 
     // 구성원은 대표자의 기록을 고칠 수 없다.
@@ -538,6 +540,241 @@ describe("알림 원본 필드와 이벤트 갱신", () => {
     const encrypted = await db.execute(sql`SELECT title_enc, text_enc, fields_enc FROM notify_notifications WHERE device_id = ${deviceId}`);
     expect(JSON.stringify(encrypted)).not.toContain("알림키");
     expect(JSON.stringify(encrypted)).not.toContain("승인");
+  });
+});
+
+describe("무설정 알림 인식과 등록 대기함", () => {
+  const card = "test.card";
+  const sms = "test.sms";
+  let seq = 0;
+  async function setup(email: string) {
+    const me = await login(email, "자동 인식");
+    await me("POST", "/api/households", { name: "자동 인식 가계" });
+    const base = (await me("GET", "/api/household")).json();
+    const category = base.categories.find((c: { parentId: string | null; kind: string }) => c.parentId && c.kind === "expense");
+    const deviceId = randomUUID();
+    await me("PUT", `/api/notify/devices/${deviceId}`, { name: "테스트 휴대폰" });
+    await me("PUT", `/api/notify/devices/${deviceId}/config`, { targets: [card, sms].map((packageName) => ({ packageName, label: packageName, enabled: true, removeOriginal: false })), templates: [] });
+    const note = (packageName: string, text: string, over: object = {}) => {
+      seq++;
+      return { localId: seq, packageName, title: "카드", text, postedAt: Date.now() - 60_000, matchedTemplateId: null, eventKey: seq.toString(16).padStart(64, "0"), revision: 1, ...over };
+    };
+    return {
+      me, deviceId, note, category, cash: base.paymentMethods[0].id as string,
+      upload: (...items: object[]) => me("POST", `/api/notify/devices/${deviceId}/notifications`, { items }),
+      pending: async () => (await me("GET", "/api/notify/registrations")).json(),
+      history: async () => (await me("GET", `/api/notify/devices/${deviceId}/notifications`)).json(),
+      input: (over: object = {}) => ({ kind: "expense", paymentMethodId: base.paymentMethods[0].id, counterparty: "달빛식당", memo: null, amount: 12000, installmentMonths: 1, categoryId: category.id, occurredAt: "2026-10-20T12:30", ...over }),
+    };
+  }
+
+  it("템플릿에 맞지 않은 결제만 한 번씩 올리고, 거래가 아닌 알림과 뺀 앱은 이력에만 남긴다", async () => {
+    const { me, note, upload, pending, history } = await setup("heuristic@test.com");
+    const method = (await me("POST", "/api/payment-methods", cardInput({ issuer: "신한카드", last4: "4321" }))).json();
+    const paid = note(card, "신한카드(4321)승인 12,000원(3개월) 달빛식당 누적 340,000원");
+    const items = [paid, note(card, "(광고) 5,000원 쿠폰"), note(card, "결제 7,000원 별빛분식", { matchedTemplateId: "t1" }), note("removed.app", "결제 9,000원 별빛분식"), note(card, "내 계좌로 100,000원 이체 완료"), note(card, "해외승인 USD 12.50 EXAMPLE")];
+    expect((await upload(...items)).statusCode).toBe(200);
+    await Promise.all([upload(...items), upload(...items)]);
+    const list = await pending();
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({ detectionSource: "heuristic", txType: "expense", isCancel: false, duplicateGroupId: null, duplicateRegistered: false,
+      prefill: { kind: "expense", amount: 12000, counterparty: "달빛식당", paymentMethodId: method.id, categoryId: null, templateId: null, installmentMonths: 3 } });
+    expect(await history()).toHaveLength(6);
+
+    // 내용이 고쳐져 다시 오면 처리 전인 대기 건도 고치고, 늦게 온 옛 내용은 무시한다.
+    await upload({ ...paid, revision: 2, text: "승인 13,000원 달빛식당" });
+    await upload(paid);
+    expect((await pending()).map((r: { prefill: { amount: number } }) => r.prefill.amount)).toEqual([13000]);
+    const raw = await db.execute(sql`SELECT prefill_enc FROM notify_registrations`);
+    expect(JSON.stringify(raw)).not.toContain("달빛식당");
+  });
+
+  it("이벤트 키가 없는 이전 앱의 알림도 재전송까지 한 건으로 만든다", async () => {
+    const { note, upload, pending } = await setup("heuristic-legacy@test.com");
+    const legacy = note(card, "결제 8,000원 달빛식당", { eventKey: null });
+    await upload(legacy);
+    await upload(legacy);
+    const list = await pending();
+    expect(list).toHaveLength(1);
+    expect(list[0].eventKey).toMatch(/^[a-f0-9]{64}$/);
+  });
+
+  it("나중에 사용자 템플릿이 맞으면 자동 인식한 대기 건을 템플릿 값으로 바꾼다", async () => {
+    const { me, deviceId, note, upload, pending, category, cash } = await setup("heuristic-template@test.com");
+    const n = note(card, "결제 8,000원 달빛식당");
+    await upload(n);
+    const prefill = { kind: "expense", amount: 8000, counterparty: "템플릿 거래처", memo: null, occurredAt: "2026-10-20T12:30", paymentMethodId: cash, categoryId: category.id, templateId: "tpl-1" };
+    const register = (p: object) => me("POST", `/api/notify/devices/${deviceId}/registrations`, { items: [{ eventKey: n.eventKey, packageName: card, postedAt: n.postedAt, prefill: p }] });
+    expect((await register(prefill)).json()).toEqual({ states: [{ eventKey: n.eventKey, status: "pending" }] });
+    expect((await pending())[0]).toMatchObject({ detectionSource: "template", txType: "expense", prefill });
+    // 템플릿으로 만든 건은 재전송이나 자동 인식이 덮지 않는다.
+    await register({ ...prefill, counterparty: "다른 값" });
+    await upload({ ...n, revision: 3, text: "결제 9,000원 다른가게" });
+    expect((await pending())[0].prefill).toEqual(prefill);
+  });
+
+  it("취소와 부분취소는 취소로 표시하고 지출로 기록하지 못하게 막는다", async () => {
+    const { me, note, upload, pending, input } = await setup("heuristic-cancel@test.com");
+    await upload(note(card, "승인취소 12,000원 달빛식당"), note(card, "부분취소 5,000원\n원거래 20,000원\n달빛식당"));
+    const list = await pending();
+    expect(list.map((r: { txType: string; isCancel: boolean; prefill: { amount: number } }) => [r.txType, r.isCancel, r.prefill.amount]).sort()).toEqual([["cancel", true, 12000], ["partial_cancel", true, 5000]]);
+    const refused = await me("POST", "/api/transactions", input({ pendingId: list[0].id }));
+    expect(refused.statusCode).toBe(400);
+    expect(refused.json().message).toContain("취소 알림");
+    expect(await pending()).toHaveLength(2);
+    expect((await me("POST", "/api/notify/registrations/exclude", { id: list[0].id, reason: "이상한 값" })).statusCode).toBe(400);
+    expect((await me("POST", "/api/notify/registrations/exclude", { id: list[0].id, reason: "cancel" })).statusCode).toBe(200);
+    // 까닭을 모르는 이전 앱도 그대로 제외할 수 있다.
+    expect((await me("POST", "/api/notify/registrations/exclude", { id: list[1].id })).statusCode).toBe(200);
+    const reasons = await db.execute(sql`SELECT exclude_reason FROM notify_registrations WHERE id IN (${list[0].id}, ${list[1].id}) ORDER BY exclude_reason`);
+    expect(reasons.map((r) => r.exclude_reason)).toEqual(["cancel", null]);
+  });
+
+  it("다른 앱이 3분 안에 알린 같은 금액을 지우지 않고 한 묶음으로 표시한다", async () => {
+    const { me, deviceId, note, upload, pending, input } = await setup("heuristic-duplicate@test.com");
+    const now = Date.now();
+    const first = note(card, "결제 12,000원 달빛식당", { postedAt: now - 170_000 });
+    await upload(first);
+    // 템플릿으로 만든 대기 건과 자동 인식한 대기 건도 함께 묶는다.
+    await me("POST", `/api/notify/devices/${deviceId}/registrations`, { items: [{ eventKey: "f".repeat(64), packageName: sms, postedAt: now, prefill: { kind: "expense", amount: 12000, counterparty: "달빛", memo: null, occurredAt: "2026-10-20T12:30", paymentMethodId: null, categoryId: null } }] });
+    await upload(note(sms, "승인취소 12,000원 달빛식당", { postedAt: now }), note(sms, "결제 12,000원 달빛식당", { postedAt: now - 900_000 }));
+    const list = await pending();
+    expect(list).toHaveLength(4);
+    const grouped = list.filter((r: { duplicateGroupId: string | null }) => r.duplicateGroupId);
+    expect(grouped).toHaveLength(2);
+    expect(new Set(grouped.map((r: { duplicateGroupId: string }) => r.duplicateGroupId)).size).toBe(1);
+    expect(grouped.every((r: { duplicateRegistered: boolean }) => !r.duplicateRegistered)).toBe(true);
+
+    // 하나를 기록하면 남은 알림에 이미 기록했다고 알리고, 제외하면 묶음도 사라진다.
+    expect((await me("POST", "/api/transactions", input({ pendingId: grouped[0].id }))).statusCode).toBe(200);
+    const left = (await pending()).find((r: { id: string }) => r.id === grouped[1].id);
+    expect(left).toMatchObject({ duplicateGroupId: grouped[1].duplicateGroupId, duplicateRegistered: true });
+    await me("POST", "/api/notify/registrations/exclude", { id: left.id, reason: "duplicate" });
+    expect((await pending()).every((r: { duplicateGroupId: string | null }) => r.duplicateGroupId === null)).toBe(true);
+  });
+
+  it("이력에서 다시 등록해도 원본 알림, 대기 건과 거래가 이어지고 두 번 기록되지 않는다", async () => {
+    const { me, deviceId, note, upload, pending, history, input } = await setup("history-link@test.com");
+    const excluded = note(card, "결제 12,000원 달빛식당");
+    const unknown = note(card, "달빛식당 이용 안내", { eventKey: null });
+    await upload(excluded, unknown);
+    const [waiting] = await pending();
+    await me("POST", "/api/notify/registrations/exclude", { id: waiting.id, reason: "irrelevant" });
+    expect((await history()).find((n: { id: number }) => n.id === excluded.localId).registration).toMatchObject({ status: "excluded", transactionId: null });
+
+    // 제외했던 알림을 이력에서 등록한다. 응답을 못 받아 다시 보내도 같은 기록이다.
+    const body = { ...input({ notificationId: `${deviceId}:${excluded.localId}` }), clientId: randomUUID() as string };
+    const saved = await Promise.all([me("POST", "/api/transactions", body), me("POST", "/api/transactions", body)]);
+    expect(saved.map((r) => [r.statusCode, r.json().id])).toEqual([[200, body.clientId], [200, body.clientId]]);
+    expect((await history()).find((n: { id: number }) => n.id === excluded.localId).registration).toEqual({ status: "registered", transactionId: body.clientId, occurredAt: "2026-10-20" });
+    expect((await me("POST", "/api/transactions", { ...body, clientId: randomUUID() })).statusCode).toBe(409);
+    // 기록을 지웠으면 다시 등록할 수 있다.
+    await me("DELETE", `/api/transactions/${body.clientId}`);
+    expect((await me("POST", "/api/transactions", { ...body, clientId: randomUUID() })).statusCode).toBe(200);
+
+    // 대기 건이 없던 알림도 이어진다.
+    const manual = await me("POST", "/api/transactions", input({ notificationId: `${deviceId}:${unknown.localId}`, amount: 3000 }));
+    expect((await history()).find((n: { id: number }) => n.id === unknown.localId).registration).toMatchObject({ status: "registered", transactionId: manual.json().id });
+    expect(await pending()).toHaveLength(0);
+
+    // 남의 알림 번호는 잇지 않고, 남의 이력에도 흔적을 남기지 않는다.
+    const other = await setup("history-other@test.com");
+    expect((await other.me("POST", "/api/transactions", other.input({ notificationId: `${deviceId}:${unknown.localId}` }))).statusCode).toBe(200);
+    expect((await history()).find((n: { id: number }) => n.id === unknown.localId).registration.transactionId).toBe(manual.json().id);
+    expect((await me("POST", "/api/transactions", input({ notificationId: "틀린 값" }))).statusCode).toBe(400);
+  });
+});
+
+describe("분류 추천 피드백", () => {
+  const read = async (id: string) => (await db.execute(sql`SELECT category_id, suggested_category_id, suggested_confidence, suggestion_version FROM transactions WHERE id = ${id}`))[0]!;
+
+  it("처음 추천을 남기고 분류를 고쳐도 최초 추천과 최종 분류를 비교할 수 있다", async () => {
+    const me = await login("feedback@test.com", "피드백");
+    const other = await login("feedback-other@test.com", "다른 가계");
+    await me("POST", "/api/households", { name: "피드백 가계" });
+    await other("POST", "/api/households", { name: "다른 가계" });
+    const leaves = async (who: typeof me) => (await who("GET", "/api/household")).json().categories.filter((c: { parentId: string | null; kind: string }) => c.parentId && c.kind === "expense");
+    const [a, b] = await leaves(me);
+    const [foreign] = await leaves(other);
+    const cash = (await me("GET", "/api/household")).json().paymentMethods[0].id;
+    const input = { kind: "expense", paymentMethodId: cash, counterparty: "달빛식당", memo: null, amount: 9000, installmentMonths: 1, categoryId: a.id, occurredAt: "2026-10-05T10:00" };
+    const feedback = { suggestedCategoryId: a.id, suggestedConfidence: 0.93, suggestionVersion: "history-keyword-1" };
+    const saved = (await me("POST", "/api/transactions", { ...input, ...feedback })).json();
+    expect((await me("PATCH", `/api/transactions/${saved.id}`, { ...input, categoryId: b.id, suggestedCategoryId: b.id, suggestedConfidence: 1 })).statusCode).toBe(200);
+    expect(await read(saved.id)).toEqual({ category_id: b.id, suggested_category_id: a.id, suggested_confidence: 0.93, suggestion_version: "history-keyword-1" });
+
+    // 추천을 보내지 않는 이전 앱도 그대로 저장된다. 남의 가계 분류는 남기지 않는다.
+    const empty = { suggested_category_id: null, suggested_confidence: null, suggestion_version: null };
+    expect(await read((await me("POST", "/api/transactions", input)).json().id)).toMatchObject(empty);
+    expect(await read((await me("POST", "/api/transactions", { ...input, ...feedback, suggestedCategoryId: foreign.id })).json().id)).toMatchObject(empty);
+    expect((await me("POST", "/api/transactions", { ...input, ...feedback, suggestedConfidence: 2 })).statusCode).toBe(400);
+  });
+});
+
+describe("가계별 분류 모델", () => {
+  it("대표자만 올리고 지우며, 올리는 즉시 추천에 쓰고 없으면 기존 추천으로 돌아간다", async () => {
+    const owner = await login("model-owner@test.com", "대표");
+    const member = await login("model-member@test.com", "구성원");
+    const outsider = await login("model-outsider@test.com", "다른 가계");
+    await owner("POST", "/api/households", { name: "모델 가계" });
+    await outsider("POST", "/api/households", { name: "다른 가계" });
+    await member("POST", "/api/join", { code: (await owner("POST", "/api/invites")).json().code });
+    const cats = (await owner("GET", "/api/household")).json().categories;
+    const names = new Map(modelFixture.categories.map((c) => [c.id, c.name]));
+    // 합성 모델의 분류를 이 가계의 같은 이름 분류로 바꾼다.
+    const artifactOf = (i: number, over: object = {}) => {
+      const { artifact } = modelFixture.models[i]!;
+      return { ...artifact, classes: artifact.classes.map((id) => cats.find((c: { name: string; parentId: string | null }) => c.parentId && c.name === names.get(id)).id), ...over };
+    };
+    const tokenOf = async (email: string, name: string) => (await app.inject({ method: "POST", url: "/api/auth/dev", payload: { email, name } })).json().token as string;
+    const put = async (mode: string, payload: Buffer | string, email = "model-owner@test.com", type = "application/gzip") =>
+      app.inject({ method: "PUT", url: `/api/category-models/${mode}`, payload, headers: { authorization: `Bearer ${await tokenOf(email, "x")}`, "content-type": type } });
+    const gz = (value: object) => gzipSync(JSON.stringify(value));
+    const suggest = async (query: Record<string, string>, who = member) => (await who("GET", `/api/transactions/suggest?${new URLSearchParams({ kind: "expense", ...query })}`)).json();
+
+    const cafe = { counterparty: "초록고래커피", amount: "5500", occurredAt: "2026-01-05T12:00" };
+    expect(await suggest(cafe)).toMatchObject({ modelVersion: "history-keyword-1", source: "keyword" });
+
+    expect((await app.inject({ method: "PUT", url: "/api/category-models/no_memo", payload: gz(artifactOf(0)), headers: { "content-type": "application/gzip" } })).statusCode).toBe(401);
+    expect((await put("no_memo", gz(artifactOf(0)), "model-member@test.com")).statusCode).toBe(403);
+    expect((await put("no_memo", gz(artifactOf(0)), "model-outsider@test.com")).statusCode).toBe(400);
+    expect((await put("no_memo", "{}", undefined, "application/json")).statusCode).toBe(415);
+    for (const bad of [Buffer.from("gzip 아님"), gz(artifactOf(1)), gz(artifactOf(0, { coef: "AAAA" })), gz(modelFixture.models[0]!.artifact), gzipSync(Buffer.alloc(60 * 1024 * 1024))]) expect((await put("no_memo", bad)).statusCode).toBe(400);
+    expect((await put("no_memo", Buffer.alloc(9 * 1024 * 1024))).statusCode).toBe(413);
+    expect((await owner("GET", "/api/category-models")).json()).toEqual([]);
+
+    const up = await put("no_memo", gz(artifactOf(0)));
+    expect(up.json()).toMatchObject({ mode: "no_memo", version: "fixture-no_memo" });
+    const withModel = await suggest(cafe);
+    expect(withModel).toMatchObject({ modelVersion: "fixture-no_memo", categoryId: withModel.top3[0].categoryId, confidence: withModel.top3[0].confidence });
+    expect(cats.find((c: { id: string }) => c.id === withModel.categoryId).name).toBe("카페/간식");
+    expect(withModel.top3).toHaveLength(3);
+    // 구성원은 요약만 본다. 어휘가 든 내용과 다른 가계의 모델은 보이지 않는다.
+    const list = await member("GET", "/api/category-models");
+    expect(list.json()).toHaveLength(1);
+    expect(list.body).not.toContain("payload");
+    expect((await outsider("GET", "/api/category-models")).json()).toEqual([]);
+    expect(await suggest(cafe, outsider)).toMatchObject({ modelVersion: "history-keyword-1" });
+
+    // 내용을 적으면 내용까지 보는 모델을 쓴다. 분류를 보관하면 모델 후보에서도 빠진다.
+    await put("with_memo", gz(artifactOf(1)));
+    expect((await suggest({ ...cafe, memo: "커피" })).modelVersion).toBe("fixture-with_memo");
+    expect((await suggest(cafe)).modelVersion).toBe("fixture-no_memo");
+    await db.execute(sql`UPDATE categories SET archived_at = NOW() WHERE id = ${withModel.categoryId}`);
+    expect((await suggest(cafe)).top3.map((c: { categoryId: string }) => c.categoryId)).not.toContain(withModel.categoryId);
+
+    // 학습 스크립트가 DB에 바로 넣은 새 버전도 반영하고, 망가진 내용이면 기존 추천으로 돌아간다.
+    const next = gz(artifactOf(0, { version: "direct-2" }));
+    await db.execute(sql`UPDATE category_models SET version = 'direct-2', payload = DECODE(${next.toString("hex")}, 'hex'), updated_at = NOW() WHERE mode = 'no_memo'`);
+    expect((await suggest(cafe)).modelVersion).toBe("direct-2");
+    await db.execute(sql`UPDATE category_models SET version = 'broken', payload = DECODE('00', 'hex'), updated_at = NOW() WHERE mode = 'no_memo'`);
+    expect((await suggest(cafe)).modelVersion ?? "history-keyword-1").toBe("history-keyword-1");
+
+    expect((await member("DELETE", "/api/category-models/no_memo")).statusCode).toBe(403);
+    expect((await owner("DELETE", "/api/category-models/no_memo")).statusCode).toBe(200);
+    expect((await owner("DELETE", "/api/category-models/with_memo")).statusCode).toBe(200);
+    expect((await suggest({ counterparty: "GS25" })).modelVersion ?? "history-keyword-1").toBe("history-keyword-1");
+    expect((await owner("DELETE", "/api/category-models/other")).statusCode).toBe(400);
   });
 });
 
