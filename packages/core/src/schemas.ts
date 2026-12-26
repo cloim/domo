@@ -37,6 +37,14 @@ export const transactionInputSchema = z
   });
 export type TransactionInput = z.infer<typeof transactionInputSchema>;
 
+/** 새 기록을 저장할 때 화면에 보였던 분류 추천. 나중에 분류를 고쳐도 바뀌지 않아 추천이 맞았는지 비교할 수 있다. */
+export const suggestionFeedbackSchema = z.object({
+  suggestedCategoryId: z.string().uuid().nullable().optional(),
+  suggestedConfidence: z.number().min(0).max(1).nullable().optional(),
+  suggestionVersion: z.string().max(64).nullable().optional(),
+});
+export type SuggestionFeedback = z.infer<typeof suggestionFeedbackSchema>;
+
 export const cardKinds = ["credit", "check"] as const;
 export type CardKind = (typeof cardKinds)[number];
 

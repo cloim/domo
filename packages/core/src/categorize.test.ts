@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { suggestCategory, type CategorizeHistory } from "./categorize.ts";
+import { BASELINE_VERSION, suggestCategories, suggestCategory, type CategorizeHistory } from "./categorize.ts";
 import { DEFAULT_CATEGORIES } from "./defaults.ts";
 import type { Category } from "./ledger.ts";
 
@@ -98,5 +98,41 @@ describe("분류 자동 지정", () => {
     expect(suggestCategory({ kind: "expense", counterparty: "동네 정육점" }, [h({ counterparty: "동네 정육점" })], archived, now)).toBeNull();
     expect(suggest({ kind: "income", counterparty: "동네 정육점" }, [h({ counterparty: "동네 정육점" })])).toBeNull();
     expect(suggest({ kind: "expense", counterparty: "" }, [h({})])).toBeNull();
+  });
+});
+
+describe("모델 없는 상위 3개 추천", () => {
+  const top3 = (input: Parameters<typeof suggestCategories>[0], history: CategorizeHistory[] = [], list = categories) => suggestCategories(input, history, list, { now });
+  const repeat = (n: number, over: Partial<CategorizeHistory>) => Array.from({ length: n }, (_, i) => h({ occurredAt: `2026-12-${String(11 - i).padStart(2, "0")}T10:00`, ...over }));
+
+  it("1순위는 기존 추천과 같고 다른 이력과 키워드 후보를 이어 준다", () => {
+    const history = [...repeat(4, { counterparty: "쿠팡", categoryId: "생활용품/생활잡화" }), ...repeat(2, { counterparty: "쿠팡", categoryId: "식비/장보기" })];
+    const input = { kind: "expense" as const, counterparty: "쿠팡", memo: "기저귀" };
+    const s = top3(input, history)!;
+    expect(s.top3.map((c) => c.categoryId)).toEqual(["생활용품/생활잡화", "식비/장보기", "교육/육아/육아용품"]);
+    expect(s).toMatchObject({ ...suggest(input, history), modelVersion: BASELINE_VERSION, confidence: s.top3[0]!.confidence });
+    expect(s.top3.reduce((a, c) => a + c.confidence, 0)).toBeLessThanOrEqual(1);
+    expect(s.top3.at(-1)!.source).toBe("keyword");
+  });
+
+  it("같은 분류가 여러 번 이어진 거래처만 자동 선택을 권한다", () => {
+    const same = { counterparty: "동네 정육점", categoryId: "식비/장보기" };
+    const input = { kind: "expense" as const, counterparty: "동네 정육점" };
+    expect(top3(input, repeat(6, same))).toMatchObject({ autoSelectRecommended: true });
+    expect(top3(input, repeat(1, { ...same, categoryId: "식비/외식" }))).toMatchObject({ autoSelectRecommended: false, categoryId: "식비/외식" });
+    expect(top3(input, [...repeat(5, same), ...repeat(4, { ...same, categoryId: "식비/외식" })])!.autoSelectRecommended).toBe(false);
+    // 처음 보는 거래처는 키워드만으로 자동 선택하지 않는다.
+    expect(top3({ kind: "expense", counterparty: "온누리약국" })).toMatchObject({ source: "keyword", autoSelectRecommended: false });
+  });
+
+  it("보관한 분류는 모든 후보에서 빠진다", () => {
+    const history = [...repeat(3, { counterparty: "쿠팡", categoryId: "생활용품/생활잡화" }), ...repeat(2, { counterparty: "쿠팡", categoryId: "식비/장보기" })];
+    const archived = categories.map((c) => (c.id === "생활용품/생활잡화" ? { ...c, archived: true } : c));
+    expect(top3({ kind: "expense", counterparty: "쿠팡" }, history, archived)!.top3.map((c) => c.categoryId)).toEqual(["식비/장보기"]);
+  });
+
+  it("추천할 근거가 없으면 null 이다", () => {
+    expect(top3({ kind: "expense", counterparty: "없는 곳" })).toBeNull();
+    expect(top3({ kind: "expense", counterparty: " " }, repeat(1, {}))).toBeNull();
   });
 });

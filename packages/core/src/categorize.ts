@@ -1,3 +1,5 @@
+import { scoreCategoryModel, softmax, type CategoryBlend, type CategoryModel } from "./category-linear.ts";
+import { nowLocalDateTime } from "./dates.ts";
 import type { Category } from "./ledger.ts";
 import type { TransactionKind } from "./schemas.ts";
 
@@ -5,12 +7,16 @@ import type { TransactionKind } from "./schemas.ts";
  * 새 기록의 분류를 금액, 거래처, 내용으로 추천한다.
  * 1) 가계의 지난 기록에서 비슷한 거래처, 내용과 금액을 찾아 분류별로 점수를 모은다.
  * 2) 지난 기록으로 확신하기 어려우면 상호와 품목 키워드로 기본 분류 이름을 찾는다.
+ * 3) 가계에 학습한 모델이 있으면 앞의 두 근거와 모델 점수를 섞어 상위 후보와 확신도를 낸다.
  */
 export interface CategorizeInput {
   kind: TransactionKind;
   counterparty?: string | null;
   memo?: string | null;
   amount?: number | null;
+  /** 학습한 모델만 쓴다. 이력과 키워드 추천에는 영향을 주지 않는다. */
+  paymentMethodId?: string | null;
+  occurredAt?: string | null;
 }
 
 export interface CategorizeHistory {
@@ -29,6 +35,33 @@ export interface CategorySuggestion {
   paymentMethodId: string | null;
   source: "history" | "keyword";
 }
+
+export type SuggestionSource = "history" | "keyword" | "model";
+
+export interface CategoryCandidate {
+  categoryId: string;
+  /** 맞을 가능성(0~1). 화면에 보여주고 자동 선택을 정한다. */
+  confidence: number;
+  /** 결합 전 근거의 크기. 순위를 살펴볼 때만 쓴다. */
+  score: number;
+  source: SuggestionSource;
+}
+
+export interface CategorySuggestions extends Omit<CategorySuggestion, "source"> {
+  source: SuggestionSource;
+  /** 가능성이 큰 순서로 최대 3개. 첫 번째가 categoryId 와 같다. */
+  top3: CategoryCandidate[];
+  confidence: number;
+  /** 추천을 만든 방식. 피드백을 버전별로 나눠 비교할 때 쓴다. */
+  modelVersion: string;
+  /** 묻지 않고 먼저 골라 두어도 되는 확신도인지 */
+  autoSelectRecommended: boolean;
+}
+
+/** 이 확신도부터 1순위를 미리 골라 둔다. */
+export const AUTO_SELECT_CONFIDENCE = 0.9;
+/** 학습한 모델이 없을 때의 추천 버전 */
+export const BASELINE_VERSION = "history-keyword-1";
 
 type CategoryLike = Pick<Category, "id" | "parentId" | "name" | "kind" | "archived">;
 
@@ -166,9 +199,9 @@ function fromHistory(input: CategorizeInput, history: CategorizeHistory[], usabl
     }
     scores.set(h.categoryId, entry);
   }
-  let top: [string, { score: number; text: number; method: string | null }] | null = null;
-  for (const item of scores) if (!top || item[1].score > top[1].score) top = item;
-  return top ? { categoryId: top[0], paymentMethodId: top[1].method, text: top[1].text } : null;
+  if (!scores.size) return null;
+  const ranked = [...scores].map(([categoryId, e]) => ({ categoryId, score: e.score, text: e.text, paymentMethodId: e.method })).sort((a, b) => b.score - a.score);
+  return { ...ranked[0]!, scores: ranked };
 }
 
 interface KeywordRule {
@@ -279,12 +312,136 @@ function fromKeywords(input: CategorizeInput, leaves: CategoryLike[], categories
   return null;
 }
 
-export function suggestCategory(input: CategorizeInput, history: CategorizeHistory[], categories: CategoryLike[], now: Date = new Date()): CategorySuggestion | null {
+type HistoryMatch = NonNullable<ReturnType<typeof fromHistory>>;
+
+const round = (v: number) => Math.round(Math.min(1, Math.max(0, v)) * 10_000) / 10_000;
+
+/** 기록 한두 건만으로 확신하지 않게 더하는 가상의 반대 근거 */
+const HISTORY_PRIOR = 0.35;
+const KEYWORD_CONFIDENCE = 0.6;
+/** 닮은 정도에 따라 이력의 몫을 줄인다. */
+const textTrust = (text: number) => (text >= 0.94 ? 1 : text >= CONFIDENT_TEXT ? 0.9 : 0.65);
+
+/** 학습한 모델이 없을 때: 기존 추천을 1순위로 두고 나머지 이력과 키워드 후보를 잇는다. */
+function baselineCandidates(past: HistoryMatch | null, keyword: string | null): CategoryCandidate[] {
+  const total = (past?.scores.reduce((sum, s) => sum + s.score, 0) ?? 0) + HISTORY_PRIOR;
+  const list: CategoryCandidate[] = (past?.scores ?? []).map((s) => {
+    const own = textTrust(s.text) * (s.score / total);
+    // 서로 다른 두 근거가 같은 분류를 가리키면 틀릴 가능성이 줄어든다.
+    const confidence = s.categoryId === keyword ? 1 - (1 - own) * 0.5 : own;
+    return { categoryId: s.categoryId, score: s.score, confidence, source: "history" };
+  });
+  const historyFirst = !!past && past.text >= CONFIDENT_TEXT;
+  if (keyword) {
+    const same = list.findIndex((c) => c.categoryId === keyword);
+    if (!historyFirst) {
+      const agreed = same >= 0 ? list.splice(same, 1)[0]! : null;
+      list.unshift({ categoryId: keyword, score: agreed?.score ?? 0, confidence: Math.max(KEYWORD_CONFIDENCE, agreed?.confidence ?? 0), source: "keyword" });
+    } else if (same < 0) list.push({ categoryId: keyword, score: 0, confidence: 0.2, source: "keyword" });
+  }
+  const [first, ...rest] = list;
+  if (!first) return [];
+  // 1순위는 기존 추천과 같게 두고, 나머지는 남은 가능성을 나눠 갖는다.
+  first.confidence = Math.min(0.98, first.confidence);
+  const sum = rest.reduce((a, c) => a + c.confidence, 0);
+  const scale = sum > 0 ? Math.min(1, (1 - first.confidence) / sum) : 1;
+  for (const c of rest) c.confidence = Math.min(first.confidence, c.confidence * scale);
+  return [first, ...rest.sort((a, b) => b.confidence - a.confidence)];
+}
+
+/** 가계에 맞춘 값이 모델에 없을 때 쓰는 결합 비중. 닮은 기록이 확실할수록 이력을 더 믿는다. */
+export const DEFAULT_CATEGORY_BLEND: CategoryBlend = {
+  linearTemperature: 3,
+  weights: [{ history: 0, keyword: 0.2 }, { history: 0.2, keyword: 0.1 }, { history: 0.3, keyword: 0.05 }, { history: 0.4, keyword: 0 }],
+  temperature: 1,
+};
+const HISTORY_BUCKETS = [MIN_TEXT, CONFIDENT_TEXT, 0.94];
+
+/** 결합에 쓰는 세 근거. 학습 스크립트가 비중을 맞출 때도 이 값을 그대로 쓴다. */
+export interface CategoryEvidence {
+  categoryIds: string[];
+  history: number[];
+  keyword: number[];
+  /** 선형 모델의 점수(확률로 바꾸기 전) */
+  linear: number[];
+  bucket: number;
+}
+
+/** 후보는 모델이 아는 분류와 이력, 키워드에 나온 분류 가운데 지금 쓰는 것만이다. */
+function gatherEvidence(input: CategorizeInput, past: HistoryMatch | null, keyword: string | null, model: CategoryModel, usable: Set<string>, now: Date): CategoryEvidence | null {
+  const raw = scoreCategoryModel(model, { ...input, occurredAt: input.occurredAt ?? nowLocalDateTime(now) });
+  const linear = new Map<string, number>();
+  model.classes.forEach((id, i) => usable.has(id) && linear.set(id, raw[i]!));
+  if (!linear.size) return null;
+  const history = new Map(past?.scores.map((s) => [s.categoryId, s.score]));
+  const total = [...history.values()].reduce((a, b) => a + b, 0) || 1;
+  const categoryIds = [...new Set([...linear.keys(), ...history.keys(), ...(keyword ? [keyword] : [])])];
+  // 모델이 배우지 못한 분류는 선형 근거가 없는 것으로 둔다.
+  const floor = Math.min(...linear.values()) - 5;
+  return {
+    categoryIds,
+    history: categoryIds.map((id) => (history.get(id) ?? 0) / total),
+    keyword: categoryIds.map((id) => (id === keyword ? 1 : 0)),
+    linear: categoryIds.map((id) => linear.get(id) ?? floor),
+    bucket: HISTORY_BUCKETS.filter((t) => (past?.text ?? 0) >= t).length,
+  };
+}
+
+/** 세 근거를 섞은 분류별 확률 */
+export function blendCategoryEvidence(e: CategoryEvidence, blend: CategoryBlend): number[] {
+  const w = blend.weights[e.bucket]!;
+  const linear = softmax(e.linear, blend.linearTemperature);
+  const mixed = linear.map((p, i) => w.history * e.history[i]! + w.keyword * e.keyword[i]! + (1 - w.history - w.keyword) * p);
+  const sum = mixed.reduce((a, b) => a + b, 0) || 1;
+  return softmax(mixed.map((p) => Math.log(p / sum + 1e-4)), blend.temperature);
+}
+
+function lookUp(input: CategorizeInput, history: CategorizeHistory[], categories: CategoryLike[], now: Date) {
   const leaves = categories.filter((c) => c.kind === input.kind && c.parentId && !c.archived);
   const usable = new Set(leaves.map((c) => c.id));
-  const past = fromHistory(input, history, usable, now.getTime());
-  if (past && past.text >= CONFIDENT_TEXT) return { categoryId: past.categoryId, paymentMethodId: past.paymentMethodId, source: "history" };
-  const keyword = fromKeywords(input, leaves, categories);
-  if (keyword) return { categoryId: keyword, paymentMethodId: null, source: "keyword" };
-  return past ? { categoryId: past.categoryId, paymentMethodId: past.paymentMethodId, source: "history" } : null;
+  return { usable, past: fromHistory(input, history, usable, now.getTime()), keyword: fromKeywords(input, leaves, categories) };
+}
+
+/** 결합 비중을 맞추는 학습 스크립트용. 추천할 근거가 없으면 null */
+export function categoryEvidence(input: CategorizeInput, history: CategorizeHistory[], categories: CategoryLike[], model: CategoryModel, now: Date): CategoryEvidence | null {
+  const { usable, past, keyword } = lookUp(input, history, categories, now);
+  return gatherEvidence(input, past, keyword, model, usable, now);
+}
+
+/**
+ * 분류 후보를 최대 3개까지 확신도와 함께 돌려준다.
+ * 가계의 모델이 있으면 이력, 키워드와 섞고(hybrid_blend), 없으면 이력과 키워드만으로 기존과 같은 1순위를 낸다.
+ */
+export function suggestCategories(input: CategorizeInput, history: CategorizeHistory[], categories: CategoryLike[], options: { model?: CategoryModel | null; now?: Date } = {}): CategorySuggestions | null {
+  const { model, now = new Date() } = options;
+  if (!normalizeText(input.counterparty) && !normalizeText(input.memo)) return null;
+  const { usable, past, keyword } = lookUp(input, history, categories, now);
+  const evidence = model ? gatherEvidence(input, past, keyword, model, usable, now) : null;
+  let candidates: CategoryCandidate[];
+  if (model && evidence) {
+    const blend = model.blend ?? DEFAULT_CATEGORY_BLEND;
+    const w = blend.weights[evidence.bucket]!;
+    const linear = softmax(evidence.linear, blend.linearTemperature);
+    candidates = blendCategoryEvidence(evidence, blend).map((confidence, i) => {
+      const parts: [SuggestionSource, number][] = [["model", (1 - w.history - w.keyword) * linear[i]!], ["history", w.history * evidence.history[i]!], ["keyword", w.keyword * evidence.keyword[i]!]];
+      return { categoryId: evidence.categoryIds[i]!, confidence, score: evidence.linear[i]!, source: parts.reduce((a, b) => (b[1] > a[1] ? b : a))[0] };
+    }).sort((a, b) => b.confidence - a.confidence);
+  } else candidates = baselineCandidates(past, keyword);
+
+  const top3 = candidates.slice(0, 3).map((c) => ({ ...c, confidence: round(c.confidence), score: Math.round(c.score * 10_000) / 10_000 }));
+  const first = top3[0];
+  if (!first) return null;
+  // 지출수단은 분류를 어떻게 골랐든 같은 거래처의 지난 기록에서만 가져온다. 모델이 없으면 기존 동작을 지킨다.
+  const paymentMethodId = first.source === "keyword" && !evidence ? null : (past?.scores.find((s) => s.categoryId === first.categoryId)?.paymentMethodId ?? null);
+  return {
+    categoryId: first.categoryId, paymentMethodId, source: first.source, confidence: first.confidence, top3,
+    modelVersion: model && evidence ? model.version : BASELINE_VERSION,
+    autoSelectRecommended: first.confidence >= AUTO_SELECT_CONFIDENCE,
+  };
+}
+
+/** 학습한 모델 없이 1순위만 고른다. */
+export function suggestCategory(input: CategorizeInput, history: CategorizeHistory[], categories: CategoryLike[], now: Date = new Date()): CategorySuggestion | null {
+  const s = suggestCategories(input, history, categories, { now });
+  return s && { categoryId: s.categoryId, paymentMethodId: s.paymentMethodId, source: s.source as CategorySuggestion["source"] };
 }
