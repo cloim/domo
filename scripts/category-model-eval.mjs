@@ -19,6 +19,8 @@ const MIN_BUCKET = 30;
 const nll = (p) => -Math.log(Math.max(p, 1e-6));
 const mean = (list) => (list.length ? list.reduce((a, b) => a + b, 0) / list.length : 0);
 const best = (values, loss) => values.map((v) => [loss(v), v]).reduce((a, b) => (b[0] < a[0] ? b : a))[1];
+/** 정답이 혼자 1순위일 때만 맞은 것으로 센다. 동점을 맞았다고 하면 근거가 없어 모든 분류가 같아지는 비중이 뽑힌다. */
+const onlyTop = (p, at) => p.every((v, i) => i === at || v < p[at]);
 const TEMPERATURES = Array.from({ length: 41 }, (_, i) => Number((0.3 * 100 ** (i / 40)).toFixed(4)));
 
 function calibrate({ artifact, rows, categories, calibrateFrom, testFrom, withMemo }) {
@@ -49,7 +51,7 @@ function calibrate({ artifact, rows, categories, calibrateFrom, testFrom, withMe
       if (own.length < MIN_BUCKET) return fallback;
       return best(grid, (w) => {
         const trial = { ...blend, temperature: 1, weights: Array(4).fill(w) };
-        return mean(own.map(({ e, at }) => { const p = blendCategoryEvidence(e, trial); return (p[at] >= Math.max(...p) ? 0 : 1) + 0.05 * nll(p[at]); }));
+        return mean(own.map(({ e, at }) => { const p = blendCategoryEvidence(e, trial); return (onlyTop(p, at) ? 0 : 1) + 0.05 * nll(p[at]); }));
       });
     });
     blend.temperature = best(TEMPERATURES, (t) => mean(evidence.map(({ e, at }) => nll(blendCategoryEvidence(e, { ...blend, temperature: t })[at]))));
