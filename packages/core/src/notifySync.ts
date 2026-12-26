@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { transactionKinds } from "./schemas.ts";
+import { MAX_INSTALLMENT_MONTHS, transactionKinds } from "./schemas.ts";
 import { NOTIFY_MATCH_FIELDS, NOTIFY_MAX_AMOUNT } from "./notifyTemplate.ts";
 
 /** 기기별 알림 연동 설정. 기기와 서버가 같은 모양을 쓴다. */
@@ -9,6 +9,8 @@ export const notifyTargetSchema = z.object({
   enabled: z.boolean(),
   removeOriginal: z.boolean(),
 });
+
+export type NotifyTarget = z.infer<typeof notifyTargetSchema>;
 
 export const notifyTemplateSchema = z.object({
   id: z.string().min(1).max(64),
@@ -41,7 +43,11 @@ export const notifyPrefillSchema = z.object({
   occurredAt: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/),
   paymentMethodId: z.string().uuid().nullable(),
   categoryId: z.string().uuid().nullable(),
+  /** 등록 값을 만든 템플릿. 자동 인식한 알림에는 없다. */
+  templateId: z.string().max(64).nullable().optional(),
+  installmentMonths: z.number().int().min(1).max(MAX_INSTALLMENT_MONTHS).optional(),
 });
+export type NotifyRegistrationPrefill = z.infer<typeof notifyPrefillSchema>;
 export const notifyRegistrationsSchema = z.object({
   items: z.array(z.object({
     eventKey: z.string().regex(/^[a-f0-9]{64}$/),
@@ -75,6 +81,19 @@ export const notifyUploadSchema = z.object({
       }),
     )
     .max(200),
+});
+
+/** 대기 건을 만든 방법. template 은 사용자가 만든 템플릿, heuristic 은 무설정 자동 인식이다. */
+export const notifyDetectionSources = ["template", "heuristic"] as const;
+export type NotifyDetectionSource = (typeof notifyDetectionSources)[number];
+
+/** 대기 건을 기록하지 않고 넘길 때 고르는 까닭 */
+export const NOTIFY_EXCLUDE_REASONS = { duplicate: "중복", cancel: "취소", internal_transfer: "내부이체", irrelevant: "무관" } as const;
+export type NotifyExcludeReason = keyof typeof NOTIFY_EXCLUDE_REASONS;
+export const notifyExcludeSchema = z.object({
+  id: z.string().min(1).max(101),
+  // 까닭을 모르는 이전 버전 앱은 보내지 않는다.
+  reason: z.enum(Object.keys(NOTIFY_EXCLUDE_REASONS) as [NotifyExcludeReason, ...NotifyExcludeReason[]]).optional(),
 });
 
 /** 서버에 알림 이력을 두는 기간 */

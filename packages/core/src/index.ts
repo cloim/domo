@@ -11,6 +11,7 @@ export * from "./recurringHistory.ts";
 export * from "./notifyTemplate.ts";
 export * from "./ai.ts";
 export * from "./notifySync.ts";
+export * from "./notify-heuristic.ts";
 export * from "./insights.ts";
 export * from "./id.ts";
 export * from "./category-linear.ts";
