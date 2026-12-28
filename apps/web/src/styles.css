@@ -512,7 +512,20 @@ textarea.input { height: auto; min-height: 72px; padding: 10px 12px; resize: ver
 .stat-amounts caption { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .stat-amounts th, .stat-amounts td { padding: 8px 0; border-top: 1px solid var(--line); }
 .stat-amounts th { font-weight: 500; text-align: left; overflow-wrap: anywhere; }
-.stat-amounts td { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.stat-amounts thead th { color: var(--ink-3); font-size: 12px; word-break: keep-all; }
+.stat-amounts tr > :not(:first-child) { padding-left: 8px; text-align: right; }
+.stat-amounts th:first-child { min-width: 4em; }
+.stat-amounts td { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.panel:has(> .stat-amounts) { overflow-x: auto; }
+@media (max-width: 420px) {
+  .stat-amounts { font-size: 13px; }
+  .panel:has(> .stat-amounts) { padding-inline: 12px; }
+}
+@media (max-width: 360px) {
+  .stat-amounts { font-size: 12px; }
+  .panel:has(> .stat-amounts) { padding-inline: 10px; }
+  .stat-amounts tr > :not(:first-child) { padding-left: 4px; }
+}
 .stats-facts b { color: var(--ink); font-weight: 600; }
 .stats-grid { display: flex; flex-wrap: wrap; gap: 16px; }
 .panel { position: relative; flex: 1 1 420px; min-width: 0; padding: var(--panel-pad); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }

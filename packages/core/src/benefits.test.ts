@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { benefitReport, categoryByName, cardBenefitsFromAi, cardBenefitsSchema, cardPerformance, emptyCardBenefits, pickPackage, recommendCards, type BenefitRule, type CardBenefits } from "./benefits.ts";
 import { generateId } from "./id.ts";
 import type { Category, PaymentMethod, Transaction } from "./ledger.ts";
+import { performanceByMethod } from "./stats.ts";
 
 const FOOD = "00000000-0000-4000-8000-000000000001";
 const OUT = "00000000-0000-4000-8000-000000000002";
@@ -27,6 +28,22 @@ const recommend = (paymentMethods: PaymentMethod[], transactions: Transaction[],
   recommendCards({ payment: tx(payment), memberId: "me", paymentMethods, categories, transactions, includeFamily });
 
 describe("카드 실적", () => {
+  it("기간 실적은 월별 한도와 전월 실적을 적용한 뒤 기간 안의 승인액만 합산한다", () => {
+    const a = card("a", benefits({ excludeBenefited: true, rules: [rule({ monthlyCount: 1, tiers: [{ minSpend: 10_000, value: 10, monthlyCap: null }] })] }));
+    const b = card("b", null, { cardKind: "check", targetExcludedCounterparties: ["식당"] });
+    const transactions = [
+      tx({ occurredAt: "2026-09-30T12:00", categoryId: CAFE }),
+      tx({ occurredAt: "2026-10-01T12:00" }), // 10월 한도 소진
+      tx({ occurredAt: "2026-10-15T12:00", amount: 90_000, installmentMonths: 3 }),
+      tx({ occurredAt: "2026-11-01T12:00" }), // 11월 혜택 적용
+      tx({ occurredAt: "2026-11-02T12:00", amount: 5_000 }),
+      tx({ occurredAt: "2026-11-03T12:00" }),
+      tx({ paymentMethodId: "b", occurredAt: "2026-11-02T12:00" }),
+    ];
+    const totals = performanceByMethod(transactions, { start: "2026-10-15", end: "2026-11-02" }, { categories, paymentMethods: [a, b, { ...b, id: "cash", type: "cash" }] });
+    expect([...totals]).toEqual([["a", 95_000], ["b", 0]]);
+  });
+
   it("저장된 결제는 다른 카드의 혜택이 더 클 때만 차액을 표시한다", () => {
     const a = card("a", benefits({ rules: [rule()] }));
     for (const value of [9, 10, 11]) {

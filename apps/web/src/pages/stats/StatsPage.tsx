@@ -2,9 +2,12 @@ import {
   computeStats,
   currentYearMonth,
   expandEntries,
+  monthOf,
   monthRange,
   nowLocalDateTime,
   parseYearMonth,
+  performanceByMethod,
+  performanceRange,
   shiftMonth,
   type CategoryStat,
   type DateRange,
@@ -45,7 +48,10 @@ export function StatsPage() {
   const range = useMemo(() => (mode === "month" ? monthRange(month) : custom), [mode, month, custom]);
 
   const household = useHousehold();
-  const txs = useTransactions(range);
+  const txs = useTransactions(kind === "expense" ? { start: performanceRange(monthOf(range.start)).start, end: range.end } : range);
+  const performance = useMemo(() => {
+    if (kind === "expense" && txs.data && household.data) return performanceByMethod(txs.data, range, household.data);
+  }, [kind, txs.data, range, household.data]);
   const stats = useMemo(() => {
     if (!txs.data || !household.data) return null;
     return computeStats(expandEntries(txs.data, range), kind, range, household.data, basis);
@@ -146,7 +152,7 @@ export function StatsPage() {
                   <TimelinePanel stats={stats} />
                   {mode === "month" && kind === "expense" && <InkCalendar month={month} daily={stats.daily} />}
                   <BarPanel title="구성원별" slices={stats.byMember} useOwnColor />
-                  {kind === "expense" && <BarPanel title="지출수단별" slices={stats.byPaymentMethod} showAmounts />}
+                  {kind === "expense" && <BarPanel title="지출수단별" slices={stats.byPaymentMethod} performance={performance} />}
                   {kind === "expense" && <CardBillsPanel />}
                 </div>
               )}
@@ -256,7 +262,7 @@ function TimelinePanel({ stats }: { stats: PeriodStats }) {
   );
 }
 
-function BarPanel({ title, slices, useOwnColor, showAmounts = false }: { title: string; slices: StatSlice[]; useOwnColor?: boolean; showAmounts?: boolean }) {
+function BarPanel({ title, slices, useOwnColor, performance }: { title: string; slices: StatSlice[]; useOwnColor?: boolean; performance?: Map<string, number> }) {
   const base = baseOptions();
   const options: ChartOptions<"bar"> = {
     ...base,
@@ -284,13 +290,19 @@ function BarPanel({ title, slices, useOwnColor, showAmounts = false }: { title: 
           aria-label={`${title} 금액 막대 차트`}
         />
       </div>
-      <table className={showAmounts ? "stat-amounts" : "sr-only"}>
+      <table className={performance ? "stat-amounts" : "sr-only"}>
         <caption>{title}</caption>
+        {performance && (
+          <thead>
+            <tr><th scope="col">지출수단</th><th scope="col">집계금액</th><th scope="col">실적 인정금액</th></tr>
+          </thead>
+        )}
         <tbody>
           {slices.map((s) => (
             <tr key={s.id}>
-              <th>{s.label}</th>
+              <th scope="row">{s.label}</th>
               <td>{formatWon(s.amount)}원</td>
+              {performance && <td>{performance.has(s.id) ? `${formatWon(performance.get(s.id)!)}원` : "해당 없음"}</td>}
             </tr>
           ))}
         </tbody>

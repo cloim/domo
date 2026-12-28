@@ -1,5 +1,6 @@
-import { type DateRange, eachDay } from "./dates.ts";
-import type { Category, LedgerEntry, Member, PaymentMethod } from "./ledger.ts";
+import { cardPerformance } from "./benefits.ts";
+import { type DateRange, eachDay, isWithin, monthOf } from "./dates.ts";
+import type { Category, LedgerEntry, Member, PaymentMethod, Transaction } from "./ledger.ts";
 import type { TransactionKind } from "./schemas.ts";
 import { countsAsExpense, type ExpenseBasis } from "./summary.ts";
 
@@ -30,6 +31,23 @@ interface Lookups {
   categories: Category[];
   members: Member[];
   paymentMethods: PaymentMethod[];
+}
+
+/** 시작월의 전전월부터 조회한 원거래로 월별 실적을 판정하고, 기간 안의 승인액만 더한다. */
+export function performanceByMethod(transactions: Transaction[], range: DateRange, { paymentMethods, categories }: Pick<Lookups, "paymentMethods" | "categories">) {
+  const totals = new Map<string, number>();
+  for (const card of paymentMethods) {
+    if (card.type !== "card") continue;
+    const payments = transactions.filter((t) => t.paymentMethodId === card.id);
+    const months = new Set(payments.filter((t) => isWithin(t.occurredAt, range)).map((t) => monthOf(t.occurredAt)));
+    let amount = 0;
+    for (const month of months) {
+      const { counted } = cardPerformance(card, payments, month, categories);
+      for (const t of counted) if (isWithin(t.occurredAt, range)) amount += t.amount;
+    }
+    totals.set(card.id, amount);
+  }
+  return totals;
 }
 
 function toSlices(sums: Map<string, number>, total: number, label: (id: string) => string, color?: (id: string) => string | undefined): StatSlice[] {
