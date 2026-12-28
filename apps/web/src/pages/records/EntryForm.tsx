@@ -1,6 +1,7 @@
 import {
   allowsInstallment,
   generateId,
+  isCardPayment,
   MAX_INSTALLMENT_MONTHS,
   nowLocalDateTime,
   splitInstallment,
@@ -558,7 +559,7 @@ export function EntryForm({ data, kind: initialKind, transaction, prefill = null
       </div>
 
       {transaction && missed && <MissedTip missed={missed} />}
-      {!transaction && kind === "expense" && amountNumber > 0 && (categoryId || counterparty.trim()) && anyBenefits(data) && (
+      {!transaction && kind === "expense" && amountNumber > 0 && (categoryId || counterparty.trim()) && !isCardPayment(categoryId ?? "", data.categories) && anyBenefits(data) && (
         <CardTip
           payment={{ amount: amountNumber, counterparty, memo, categoryId: categoryId ?? "", occurredAt }}
           method={method}

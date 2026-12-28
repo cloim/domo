@@ -27,6 +27,15 @@ const recommend = (paymentMethods: PaymentMethod[], transactions: Transaction[],
   recommendCards({ payment: tx(payment), memberId: "me", paymentMethods, categories, transactions, includeFamily });
 
 describe("카드 실적", () => {
+  it("저장된 결제는 다른 카드의 혜택이 더 클 때만 차액을 표시한다", () => {
+    const a = card("a", benefits({ rules: [rule()] }));
+    for (const value of [9, 10, 11]) {
+      const b = card("b", benefits({ rules: [rule({ tiers: [{ minSpend: 0, value, monthlyCap: null }] })] }));
+      const report = benefitReport({ month: "2026-11", paymentMethods: [a, b], categories, transactions: [tx()] });
+      expect(report.missed.map((m) => m.gain)).toEqual(value === 11 ? [100] : []);
+    }
+  });
+
   it("달력 월의 승인 전액을 더하고 대금 납부, 제외 분류와 거래처를 뺀다", () => {
     const c = card("a", benefits({ excludedCategoryIds: [TAX], excludedKeywords: ["상품권"] }), { targetExcludedCounterparties: ["보험사"] });
     const txs = [
