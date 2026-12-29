@@ -1,0 +1,32 @@
+apply plugin: 'com.android.application'
+
+android {
+    namespace "com.cloimism.domo.naverpreview"
+    compileSdk rootProject.ext.compileSdkVersion
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_21
+        targetCompatibility JavaVersion.VERSION_21
+    }
+    defaultConfig {
+        applicationId "com.cloimism.domo.naverpreview"
+        minSdk 26
+        targetSdk rootProject.ext.targetSdkVersion
+        versionCode 1
+        versionName "0.1"
+    }
+    sourceSets {
+        main.java.srcDir '../app/src/main/java/com/cloimism/domo/naver'
+        main.java.exclude 'NaverPoints*.java'
+        test.java.srcDir '../app/src/test/java/com/cloimism/domo/naver'
+    }
+    buildTypes {
+        preview {
+            debuggable false
+            signingConfig signingConfigs.debug
+        }
+    }
+}
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+}

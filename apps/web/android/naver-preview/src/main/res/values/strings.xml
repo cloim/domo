@@ -1,0 +1,4 @@
+<resources>
+    <string name="connecting">네이버 연결 중 (%1$s)</string>
+    <string name="login">%1$s에서 로그인 후 카드 적립 화면으로 돌아와 주세요.</string>
+</resources>

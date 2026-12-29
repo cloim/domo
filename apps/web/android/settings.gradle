@@ -1,4 +1,8 @@
 include ':app'
+// 일반 도모 빌드에는 포함하지 않는 독립 실기기 검증용 앱
+if (gradle.startParameter.projectProperties.containsKey('naverPreview')) {
+    include ':naver-preview'
+}
 include ':capacitor-cordova-android-plugins'
 project(':capacitor-cordova-android-plugins').projectDir = new File('./capacitor-cordova-android-plugins/')
 
