@@ -1,12 +1,17 @@
-import { benefitReport, hasBenefits, nowLocalDateTime, performanceRange, recommendCards, type BenefitBlock, type BenefitPayment, type BenefitRule, type CardBenefitsDraft, type CardRecommendation, type MissedBenefit, type YearMonth } from "@domo/core";
+import { benefitReport, hasBenefits, nowLocalDateTime, performanceRange, recommendCards, shiftMonth, type BenefitBlock, type BenefitPayment, type BenefitRule, type CardBenefitsDraft, type CardRecommendation, type MissedBenefit, type YearMonth } from "@domo/core";
 import { useMemo } from "react";
+import { useNaverStatements } from "./naverPoints.ts";
 import { api } from "./api.ts";
 import { formatWon } from "./format.ts";
 import { useHousehold, useTransactions, type HouseholdData } from "./queries.ts";
 
 /** 혜택은 전월 실적으로 정해지고 전월 실적은 전전월 실적에 따라 달라지므로 세 달의 기록을 함께 받는다. */
-export function useBenefitTransactions(month: YearMonth, enabled = true) {
-  const range = useMemo(() => performanceRange(month), [month]);
+export function useBenefitTransactions(month: YearMonth, enabled = true, includePostingDays = false) {
+  const range = useMemo(() => {
+    const dates = performanceRange(month);
+    // 다음 달 초에 매입된 건은 다음 달 승인과도 중복 검사를 한다.
+    return includePostingDays ? { ...dates, end: shiftMonth(month, 1) + "-03" } : dates;
+  }, [month, includePostingDays]);
   return useTransactions(range, enabled);
 }
 
@@ -16,12 +21,14 @@ export const anyBenefits = (data: HouseholdData | undefined) => !!data?.paymentM
 export function useBenefitReport(month: YearMonth) {
   const household = useHousehold();
   const data = household.data;
-  const txs = useBenefitTransactions(month, anyBenefits(data));
+  const naver = useNaverStatements(data, month);
+  const txs = useBenefitTransactions(month, anyBenefits(data), naver.active && !!naver.next);
+  const links = useMemo(() => txs.data && naver.reconcile(txs.data), [txs.data, naver.reconcile]);
   const report = useMemo(
-    () => (data && txs.data && anyBenefits(data) ? benefitReport({ month, paymentMethods: data.paymentMethods, categories: data.categories, transactions: txs.data }) : null),
-    [data, txs.data, month],
+    () => (data && txs.data && anyBenefits(data) ? benefitReport({ month, naver: links, paymentMethods: data.paymentMethods, categories: data.categories, transactions: txs.data }) : null),
+    [data, txs.data, month, links],
   );
-  return { report, txs };
+  return { report, txs, naver, links };
 }
 
 /** 입력 중인 결제에 맞는 카드 순위. 기록을 아직 받지 못했으면 null */
@@ -51,6 +58,10 @@ export const BLOCK_LABEL: Record<BenefitBlock, string> = {
   count: "이용 횟수 소진",
   cap: "월 한도 소진",
 };
+
+export function comparisonReason(methodName: string, restriction: MissedBenefit["restriction"], betterRule: BenefitRule) {
+  return restriction ? `${methodName} ${restriction.ruleName} ${BLOCK_LABEL[restriction.reason]}` : betterRule.name;
+}
 
 export function ruleSummary(rule: BenefitRule): string {
   const values = rule.tiers.map((t) => t.value);

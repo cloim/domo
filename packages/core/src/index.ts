@@ -17,4 +17,5 @@ export * from "./id.ts";
 export * from "./category-linear.ts";
 export * from "./categorize.ts";
 export * from "./benefits.ts";
+export * from "./naver-points.ts";
 export * from "./card-gorilla.ts";

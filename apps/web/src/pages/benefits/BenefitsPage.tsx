@@ -6,10 +6,11 @@ import { TopBar } from "../../components/AppShell.tsx";
 import { MonthSwitch } from "../../components/MonthSwitch.tsx";
 import SelectControl from "../../components/SelectControl/index.ts";
 import { api } from "../../lib/api.ts";
-import { anyBenefits, benefitWord, BLOCK_LABEL, TARGET_LABEL, useBenefitReport, useCardRecommendations } from "../../lib/benefits.ts";
+import { anyBenefits, benefitWord, BLOCK_LABEL, comparisonReason, TARGET_LABEL, useBenefitReport, useCardRecommendations } from "../../lib/benefits.ts";
 import { formatShortDate, formatWon } from "../../lib/format.ts";
 import { useHousehold, type HouseholdData, type Me } from "../../lib/queries.ts";
 import { useNumericInputMode } from "../../lib/useMedia.ts";
+import { NaverPoints } from "./NaverPoints.tsx";
 import "./benefits.css";
 
 const MISSED_PREVIEW = 8;
@@ -19,7 +20,8 @@ export function BenefitsPage() {
   const household = useHousehold();
   const [params, setParams] = useSearchParams();
   const month = parseYearMonth(params.get("m")) ?? currentYearMonth();
-  const { report, txs } = useBenefitReport(month);
+  const benefits = useBenefitReport(month);
+  const { report, txs } = benefits;
   const data = household.data;
   const failed = [household, txs].find((q) => q.isError && !q.data);
 
@@ -46,6 +48,7 @@ export function BenefitsPage() {
               <Recommender data={data} />
               <section aria-label="월별 혜택">
                 <MonthSwitch value={month} onChange={(m) => setParams({ m }, { replace: true })} />
+                {benefits.naver.cards.length > 0 && <NaverPoints key={month} month={month} benefits={benefits} />}
                 {report ? <Report key={month} report={report} month={month} data={data} /> : <span className="skeleton" style={{ display: "block", height: 240, marginTop: 16 }} aria-label="불러오는 중" />}
               </section>
             </>
@@ -128,14 +131,14 @@ function Recommender({ data }: { data: HouseholdData }) {
       <div aria-live="polite">
         {!ready ? <p className="benefit-empty">사용처와 금액을 입력하면 혜택이 큰 순서로 보여드려요</p>
           : !ranking ? <span className="skeleton" style={{ display: "block", height: 120 }} aria-label="계산 중" />
-          : !ranking.length ? <p className="benefit-empty">내 명의로 혜택을 등록한 카드가 없어요</p>
+          : !ranking.length ? <p className="benefit-empty">이 결제에 적용할 혜택을 확인할 수 없어 추천을 생략했어요</p>
           : <ol className="benefit-rank">{ranking.map((r, i) => <RankItem key={r.method.id} item={r} best={i === 0 && r.amount > 0} />)}</ol>}
       </div>
     </section>
   );
 }
 
-function RankItem({ item: { method, amount, rule, blocked, next }, best }: { item: CardRecommendation; best: boolean }) {
+function RankItem({ item: { method, amount, rule, blocked, restriction, next }, best }: { item: CardRecommendation; best: boolean }) {
   return (
     <li>
       <span className="benefit-main">
@@ -144,6 +147,7 @@ function RankItem({ item: { method, amount, rule, blocked, next }, best }: { ite
           {rule ? `${rule.name}${blocked ? `, ${BLOCK_LABEL[blocked]}` : ""}` : "대상 혜택 없음"}
           {rule?.note && <><br />{rule.note}</>}
         </small>
+        {restriction && !blocked && <small>{restriction.ruleName} {BLOCK_LABEL[restriction.reason]}</small>}
         {next && <small className="num">다음 달 혜택까지 실적 {formatWon(next.remaining)}원 남음</small>}
       </span>
       <strong className={`benefit-amount num${amount > 0 ? "" : " is-zero"}`}>{formatWon(amount)}원{rule && amount > 0 && <small>{benefitWord(rule)}</small>}</strong>
@@ -175,13 +179,14 @@ function Report({ report, month, data }: { report: BenefitReport; month: YearMon
           <h2>다른 카드로 냈다면</h2>
           {!report.missed.length ? <p className="benefit-empty">놓친 혜택이 없어요</p> : (
             <ul className="benefit-list">
-              {missed.map(({ transaction: t, better, rule, received, gain, forTarget }) => (
+              {missed.map(({ transaction: t, better, rule, received, gain, forTarget, restriction }) => (
                 <li key={t.id}>
                   <Link to={`/records?m=${month}&entry=${t.id}`}>
                     <span className="benefit-main">
                       <strong>{t.counterparty}</strong>
                       <small className="num">{formatShortDate(t.occurredAt.slice(0, 10))}, {methodName(t.paymentMethodId)} {formatWon(t.amount)}원{received > 0 && ` (${formatWon(received)}원 받음)`}</small>
                       <small>{better.name}: {rule.name}</small>
+                      {restriction && <small>{comparisonReason(methodName(t.paymentMethodId), restriction, rule)}</small>}
                     </span>
                     <strong className={`benefit-amount num${forTarget ? " is-zero" : ""}`}>{forTarget ? <><s>+{formatWon(gain)}원</s><small>{TARGET_LABEL}</small></> : `+${formatWon(gain)}원`}</strong>
                     <ChevronRight size={16} aria-hidden="true" />
@@ -236,7 +241,7 @@ function CardStatus({ card: { method, previousSpend, spend, next, received, tota
           {rules.map(({ rule, received: amount, tier }) => (
             <li key={rule.id}>
               <span>{rule.name}</span>
-              <span className="num">{!tier ? BLOCK_LABEL.performance : `${formatWon(amount)}${tier.monthlyCap !== null ? ` / ${formatWon(tier.monthlyCap)}` : ""}원`}</span>
+              <span className="num">{!tier && !amount ? BLOCK_LABEL.performance : `${formatWon(amount)}${tier?.monthlyCap != null ? ` / ${formatWon(tier.monthlyCap)}` : ""}원`}</span>
             </li>
           ))}
         </ul>

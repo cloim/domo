@@ -230,7 +230,7 @@ function RuleFields({ rule, categories, onChange, onRemove }: { rule: BenefitRul
         </div>
       </div>
       <div className="field">
-        <label className="field-label" htmlFor={`${id}-note`}><span>그 밖의 조건 <span className="field-optional">(계산에는 넣지 않고 추천할 때 보여줘요)</span></span></label>
+        <label className="field-label" htmlFor={`${id}-note`}><span>그 밖의 조건 <span className="field-optional">(멤버십 적립 대상 상품만 해당하면 카드 비교에서 제외해요)</span></span></label>
         <input id={`${id}-note`} className="input" maxLength={300} placeholder="예: 온라인 결제만" value={rule.note ?? ""} onChange={(e) => onChange({ note: e.target.value || null })} />
       </div>
       <button type="button" className="btn btn-danger-soft btn-sm" style={{ alignSelf: "flex-start" }} onClick={onRemove}><Trash2 size={16} aria-hidden="true" /> 이 혜택 삭제</button>

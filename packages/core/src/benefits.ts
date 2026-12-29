@@ -2,6 +2,7 @@ import { z } from "zod";
 import { normalizeText } from "./categorize.ts";
 import { monthOf, monthRange, shiftMonth, type DateRange, type YearMonth } from "./dates.ts";
 import type { Category, PaymentMethod, Transaction } from "./ledger.ts";
+import type { NaverReconciliation } from "./naver-points.ts";
 import { isCardPayment } from "./summary.ts";
 
 const won = z.number().int().min(0).max(10_000_000_000);
@@ -107,6 +108,16 @@ function matchesRule(b: CardBenefits, r: BenefitRule, t: BenefitPayment, categor
   return inCategories(t.categoryId, r.categoryIds, categories) || includesKeyword(t, r.keywords);
 }
 
+/** 거래처만으로 상품 자격을 판정할 수 없는 경우. 일부 업종에만 붙은 부가 설명을 전체 규칙으로 확대하지 않는다. */
+function needsConfirmation(b: CardBenefits, t: BenefitPayment, categories: Categories): boolean {
+  return b.rules.some((r) => {
+    if (!r.note || t.amount < (r.minAmount ?? 0)) return false;
+    const condition = r.note.replace(/\s/g, "");
+    return /멤버십적립대상|적립대상상품|대상상품만|NPay\+/i.test(condition)
+      && matchesRule(b, r, t, categories);
+  });
+}
+
 /** 카드로 결제한 실제 사용 건인지. 카드대금 납부와 수입은 뺀다. */
 function isUsage(t: Transaction, categories: Category[]): boolean {
   return t.kind === "expense" && !t.settlementMethodId && !isCardPayment(t.categoryId, categories);
@@ -169,16 +180,22 @@ interface Used {
 }
 
 export type BenefitBlock = "performance" | "minAmount" | "count" | "cap";
+export interface BenefitRestriction {
+  ruleName: string;
+  reason: BenefitBlock;
+}
 interface Applied {
   amount: number;
   rule: BenefitRule | null;
   /** 대상 혜택은 있지만 받지 못하는 이유 */
   blocked: BenefitBlock | null;
+  restriction?: BenefitRestriction;
 }
 
 /** 결제 한 건이 받을 혜택. 여러 혜택에 맞으면 카드사 관례대로 가장 큰 것 하나만 적용한다. */
 function applyBenefit(b: CardBenefits, performance: number, used: Used, t: BenefitPayment, categories: Categories): Applied {
   let best: Applied = { amount: 0, rule: null, blocked: null };
+  let limited: { amount: number; ruleName: string; reason: "count" | "cap" } | undefined;
   const totalCap = tierFor(b.totalCaps, performance)?.monthlyCap ?? Infinity;
   for (const rule of b.rules) {
     if (!matchesRule(b, rule, t, categories)) continue;
@@ -187,15 +204,24 @@ function applyBenefit(b: CardBenefits, performance: number, used: Used, t: Benef
     let blocked: BenefitBlock | null = null;
     if (!tier) blocked = "performance";
     else if (t.amount < (rule.minAmount ?? 0)) blocked = "minAmount";
-    else if ((used.count.get(rule.id) ?? 0) >= (rule.monthlyCount ?? Infinity) || (used.count.get(`${rule.id}:${t.occurredAt.slice(0, 10)}`) ?? 0) >= (rule.dailyCount ?? Infinity)) blocked = "count";
     else {
       // 0.7% 같은 비율의 소수 오차가 원 단위 버림에 영향을 주지 않게 정수로 계산한다.
       const raw = rule.unit === "percent" ? Math.floor((t.amount * Math.round(tier.value * 1000)) / 100_000) : Math.min(Math.floor(tier.value), t.amount);
-      amount = Math.max(0, Math.min(raw, rule.maxPerUse ?? Infinity, (tier.monthlyCap ?? Infinity) - (used.amount.get(rule.id) ?? 0), totalCap - used.total));
-      if (amount === 0 && raw > 0) blocked = "cap";
+      const potential = Math.min(raw, rule.maxPerUse ?? Infinity);
+      if ((used.count.get(rule.id) ?? 0) >= (rule.monthlyCount ?? Infinity) || (used.count.get(`${rule.id}:${t.occurredAt.slice(0, 10)}`) ?? 0) >= (rule.dailyCount ?? Infinity)) blocked = "count";
+      else {
+        amount = Math.max(0, Math.min(potential, (tier.monthlyCap ?? Infinity) - (used.amount.get(rule.id) ?? 0), totalCap - used.total));
+        if (amount === 0 && raw > 0) blocked = "cap";
+      }
+      // 더 작은 기본 혜택으로 대체된 경우에도 원래 혜택이 줄어든 이유를 남긴다.
+      if (amount < potential && potential > (limited?.amount ?? 0)) {
+        limited = { amount: potential, ruleName: rule.name, reason: blocked === "count" ? "count" : "cap" };
+      }
     }
     if (amount > best.amount || !best.rule) best = { amount, rule, blocked };
   }
+  if (limited && limited.amount > best.amount) best.restriction = { ruleName: limited.ruleName, reason: limited.reason };
+  else if (best.blocked && best.rule) best.restriction = { ruleName: best.rule.name, reason: best.blocked };
   return best;
 }
 
@@ -210,16 +236,21 @@ function consume(used: Used, applied: Applied, t: BenefitPayment) {
 }
 
 /** 그 달 사용 건에 시간 순서로 혜택을 적용한다. */
-function simulate(card: BenefitCard, txs: Transaction[], month: YearMonth, performance: number, categories: Category[]) {
+function simulate(card: BenefitCard, txs: Transaction[], month: YearMonth, performance: number, categories: Category[], naver?: NaverReconciliation) {
   const used: Used = { total: 0, amount: new Map(), count: new Map() };
-  const received = new Map<string, number>();
+  const received = new Map<string, Applied>();
   /** 대상이 정해진 혜택을 실제로 받은 결제 */
   const benefited = new Set<string>();
   const rows = txs.filter((t) => t.paymentMethodId === card.id && monthOf(t.occurredAt) === month && isUsage(t, categories)).sort((a, b) => a.occurredAt.localeCompare(b.occurredAt));
   for (const t of rows) {
-    const applied = applyBenefit(card.benefits, performance, used, t, categories);
+    const match = naver?.matched.get(t.id);
+    const rule = match && card.benefits.rules.find((r) => r.id === match.ruleId);
+    // 매입 내역이 없는 네이버페이는 임의로 5% 한도를 소진하지 않는다.
+    if (!rule && naver?.pending.has(t.id)) continue;
+    const applied: Applied = match && rule ? { amount: match.points, rule, blocked: null }
+      : applyBenefit(card.benefits, performance, used, t, categories);
     consume(used, applied, t);
-    received.set(t.id, applied.amount);
+    received.set(t.id, applied);
     if (applied.amount > 0 && !applied.rule?.all) benefited.add(t.id);
   }
   return { used, received, benefited };
@@ -254,11 +285,8 @@ function nextTier(b: CardBenefits, spent: number): NextTier | null {
   return required === undefined ? null : { required, remaining: required - spent };
 }
 
-export interface CardRecommendation {
+export interface CardRecommendation extends Applied {
   method: PaymentMethod;
-  amount: number;
-  rule: BenefitRule | null;
-  blocked: BenefitBlock | null;
   /** 이번 달 실적으로 다음 달 혜택이 올라가기까지 남은 금액. 이미 다 채웠으면 null */
   next: NextTier | null;
 }
@@ -277,10 +305,12 @@ export interface RecommendInput {
 /** 예상 혜택이 큰 순서. 같으면 이번 달 실적을 채우기까지 조금 남은 카드를 앞에 둔다. */
 export function recommendCards({ payment, memberId, paymentMethods, categories, transactions, includeFamily }: RecommendInput): CardRecommendation[] {
   const month = monthOf(payment.occurredAt);
-  return paymentMethods
+  const cards = paymentMethods
     .filter((m) => !m.archived)
     .filter(hasBenefits)
-    .filter((m) => includeFamily || usableBy(m, memberId))
+    .filter((m) => includeFamily || usableBy(m, memberId));
+  if (cards.some((m) => needsConfirmation(m.benefits, payment, categories))) return [];
+  return cards
     .map((method) => {
       const { previous, current } = cardPerformance(method, transactions, month, categories);
       const { used } = simulate(method, transactions, month, previous, categories);
@@ -307,6 +337,7 @@ export interface CardBenefitStatus {
 export interface MissedBenefit {
   transaction: Transaction;
   received: number;
+  restriction?: BenefitRestriction;
   better: PaymentMethod;
   rule: BenefitRule;
   /** 다른 카드로 냈다면 더 받았을 금액 */
@@ -330,6 +361,7 @@ export interface BenefitReportInput {
   month: YearMonth;
   paymentMethods: PaymentMethod[];
   categories: Category[];
+  naver?: NaverReconciliation;
   /** month 의 performanceRange 기록 */
   transactions: Transaction[];
 }
@@ -338,18 +370,18 @@ export interface BenefitReportInput {
  * 한 달 사용 내역에서 받은 혜택과 놓친 혜택을 계산한다.
  * 다른 카드의 남은 한도 안에서만 놓친 혜택을 세므로, 합계는 결제 수단만 바꿨다면 실제로 더 받을 수 있던 금액이다.
  */
-export function benefitReport({ month, paymentMethods, categories, transactions }: BenefitReportInput): BenefitReport {
+export function benefitReport({ month, paymentMethods, categories, transactions, naver }: BenefitReportInput): BenefitReport {
   const byId = new Map(paymentMethods.map((m) => [m.id, m]));
   const usage = transactions.filter((t) => monthOf(t.occurredAt) === month && isUsage(t, categories));
   const usedIds = new Set(usage.map((t) => t.paymentMethodId));
-  const received = new Map<string, number>();
+  const received = new Map<string, Applied>();
   const states = paymentMethods
     .filter(hasBenefits)
     .filter((m) => !m.archived || usedIds.has(m.id))
     .map((method) => {
       const { previous: previousSpend, current: spend } = cardPerformance(method, transactions, month, categories);
-      const { used, received: own } = simulate(method, transactions, month, previousSpend, categories);
-      for (const [id, amount] of own) received.set(id, amount);
+      const { used, received: own } = simulate(method, transactions, month, previousSpend, categories, naver);
+      for (const [id, applied] of own) received.set(id, applied);
       const status: CardBenefitStatus = {
         method,
         previousSpend,
@@ -362,11 +394,16 @@ export function benefitReport({ month, paymentMethods, categories, transactions 
       };
       const missedTier = nextTier(method.benefits, previousSpend);
       if (missedTier) {
-        const lost = simulate(method, transactions, month, missedTier.required, categories).used.total - used.total;
+        const lost = simulate(method, transactions, month, missedTier.required, categories, naver).used.total - used.total;
         if (lost > 0) status.shortfall = { required: missedTier.required, lacking: missedTier.remaining, lost };
       }
       return { method, performance: previousSpend, used, status };
     });
+
+  function canCompare(method: PaymentMethod, t: Transaction, paidWith: PaymentMethod | undefined) {
+    return !method.archived && method.id !== t.paymentMethodId
+      && (usableBy(method, t.memberId) || (!!method.holderMemberId && method.holderMemberId === paidWith?.holderMemberId));
+  }
 
   /** 지금 남은 한도에서 가장 나은 다른 카드 */
   const bestAlternative = (t: Transaction) => {
@@ -374,12 +411,11 @@ export function benefitReport({ month, paymentMethods, categories, transactions 
     let best: { state: (typeof states)[number]; applied: Applied; rule: BenefitRule; gain: number } | null = null;
     for (const state of states) {
       const { method } = state;
-      if (method.archived || method.id === t.paymentMethodId) continue;
-      if (!usableBy(method, t.memberId) && (!method.holderMemberId || method.holderMemberId !== paidWith?.holderMemberId)) continue;
+      if (!canCompare(method, t, paidWith)) continue;
       const applied = applyBenefit(method.benefits, state.performance, state.used, t, categories);
       // 현금 기록에는 이체나 용돈처럼 카드로 낼 수 없는 지출이 섞여 있어 대상이 정해진 혜택만 비교한다.
       if (!applied.rule || (paidWith?.type !== "card" && applied.rule.all)) continue;
-      const gain = applied.amount - (received.get(t.id) ?? 0);
+      const gain = applied.amount - (received.get(t.id)?.amount ?? 0);
       if (gain > 0 && (!best || gain > best.gain)) best = { state, applied, rule: applied.rule, gain };
     }
     return best;
@@ -388,7 +424,9 @@ export function benefitReport({ month, paymentMethods, categories, transactions 
   // 혜택을 모르는 카드로 낸 건은 실제로 받은 혜택도 알 수 없어 비교하지 않는다.
   const comparable = usage.filter((t) => {
     const m = byId.get(t.paymentMethodId ?? "");
-    return !!m && (m.type !== "card" || hasBenefits(m));
+    if (naver?.pending.has(t.id) || !m || (m.type === "card" && !hasBenefits(m))) return false;
+    // 실제 카드와 비교 가능한 카드 중 하나라도 조건이 불명확하면 대안 한도를 배분하기 전에 뺀다.
+    return !states.some(({ method }) => ((method.id === m.id && !naver?.matched.has(t.id)) || canCompare(method, t, m)) && needsConfirmation(method.benefits, t, categories));
   });
   const targetFilling = new Set(paymentMethods.flatMap((m) => targetFillingIds(m, cardPerformance(m, transactions, month, categories).counted)));
   // 한도가 정해져 있으므로 차이가 큰 건부터 남은 한도를 나눠 쓴다. 목표 실적을 채운 건은 합계에 들지 않으므로 남는 한도만 쓴다.
@@ -401,7 +439,8 @@ export function benefitReport({ month, paymentMethods, categories, transactions 
     const found = bestAlternative(t);
     if (!found) continue;
     consume(found.state.used, found.applied, t);
-    missed.push({ transaction: t, received: received.get(t.id) ?? 0, better: found.state.method, rule: found.rule, gain: found.gain, forTarget });
+    const actual = received.get(t.id);
+    missed.push({ transaction: t, received: actual?.amount ?? 0, restriction: actual?.restriction, better: found.state.method, rule: found.rule, gain: found.gain, forTarget });
   }
   missed.sort((a, b) => Number(a.forTarget) - Number(b.forTarget) || b.gain - a.gain);
 

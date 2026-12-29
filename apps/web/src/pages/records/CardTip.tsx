@@ -1,16 +1,17 @@
 import type { BenefitPayment, MissedBenefit, PaymentMethod } from "@domo/core";
 import { BadgePercent } from "lucide-react";
-import { benefitWord, missedText, useCardRecommendations } from "../../lib/benefits.ts";
+import { benefitWord, comparisonReason, missedText, useCardRecommendations } from "../../lib/benefits.ts";
 import { formatWon } from "../../lib/format.ts";
 
 /** 저장한 기록을 열었을 때 다른 카드로 냈다면 받을 수 있었을 혜택을 알려준다. 목표 실적을 채운 결제는 취소선을 긋고 이유를 적는다. */
-export function MissedTip({ missed }: { missed: MissedBenefit }) {
+export function MissedTip({ missed, methodName }: { missed: MissedBenefit; methodName: string }) {
   return (
     <div className={`card-tip${missed.forTarget ? " is-target" : ""}`}>
       <BadgePercent size={18} aria-hidden="true" />
       <span className="num">
         {missed.forTarget ? <s>{missedText(missed)}</s> : missedText(missed)}
-        <small>{missed.forTarget ? "월 목표 실적을 채우는 결제라 놓친 혜택에서 뺐어요" : missed.rule.name}</small>
+        <small>{comparisonReason(methodName, missed.restriction, missed.rule)}</small>
+        {missed.forTarget && <small>월 목표 실적을 채우는 결제라 놓친 혜택에서 뺐어요</small>}
       </span>
     </div>
   );
@@ -30,7 +31,7 @@ export function CardTip({ payment, method, paid, onPick }: { payment: BenefitPay
   return (
     <div className="card-tip" role="status">
       <BadgePercent size={18} aria-hidden="true" />
-      <span className="num">{text}</span>
+      <span className="num">{text}<small>{comparisonReason(method?.name ?? "", current?.restriction, best.rule)}</small></span>
       {!paid && <button type="button" className="btn btn-ghost btn-sm" onClick={() => onPick(best.method.id)}>이 카드로</button>}
     </div>
   );

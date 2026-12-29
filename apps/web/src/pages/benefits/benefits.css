@@ -70,3 +70,10 @@
 .benefit-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .benefit-chips button { display: inline-flex; align-items: center; gap: 4px; min-height: 32px; padding: 0 10px; border-radius: 16px; background: var(--sunken); color: var(--ink-2); font-size: 13px; }
 .benefit-chips button:hover { color: var(--ink); }
+
+.naver-points { margin-top: 14px; padding: 8px 14px 12px; border-radius: var(--radius); background: var(--sunken); }
+.naver-points header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px; }
+.naver-points .btn { padding-inline: 8px; color: var(--accent); }
+.naver-points .hint { margin: 4px 0; color: var(--ink-2); word-break: keep-all; }
+.naver-points [role=status]:not(:empty) { font-size: 14px; margin-block: 6px; }
+.naver-points summary { padding-block: 10px; cursor: pointer; font-weight: 600; color: var(--income); font-size: 14px; }

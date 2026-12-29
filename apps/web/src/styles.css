@@ -374,6 +374,8 @@ textarea.input { height: auto; min-height: 72px; padding: 10px 12px; resize: ver
 .entry[aria-current="true"] { background: var(--surface); box-shadow: inset 0 0 0 1px var(--line-strong); }
 .entry-main { display: flex; flex: 1; min-width: 0; flex-direction: column; }
 .entry-title { overflow: hidden; font-weight: 600; white-space: nowrap; text-overflow: ellipsis; }
+.entry-points { display: block; color: var(--income); font-size: 13px; }
+.entry-points.is-pending { color: var(--ink-2); }
 .entry-meta { display: flex; align-items: center; gap: 6px; overflow: hidden; color: var(--ink-3); font-size: 13px; white-space: nowrap; }
 .entry-meta .sep { width: 2px; height: 2px; border-radius: 50%; background: var(--ink-3); flex: none; }
 .entry-memo { overflow: hidden; text-overflow: ellipsis; }
@@ -381,6 +383,7 @@ textarea.input { height: auto; min-height: 72px; padding: 10px 12px; resize: ver
 .entry-missed svg { flex: none; margin-top: 3px; }
 .entry-missed.is-target { color: var(--ink-3); }
 .entry-missed small { font-size: 12px; white-space: nowrap; }
+.entry-missed .entry-reason { display: block; color: var(--ink-2); white-space: normal; }
 .entry-amount { flex: none; font-size: 16px; font-weight: 600; text-align: right; }
 .entry-amount.income { color: var(--income); }
 .entry-amount small { display: block; color: var(--ink-3); font-size: 11px; font-weight: 500; }

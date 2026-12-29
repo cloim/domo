@@ -558,7 +558,7 @@ export function EntryForm({ data, kind: initialKind, transaction, prefill = null
         </fieldset>
       </div>
 
-      {transaction && missed && <MissedTip missed={missed} />}
+      {transaction && missed && <MissedTip missed={missed} methodName={data.paymentMethods.find((m) => m.id === transaction.paymentMethodId)?.name ?? ""} />}
       {!transaction && kind === "expense" && amountNumber > 0 && (categoryId || counterparty.trim()) && !isCardPayment(categoryId ?? "", data.categories) && anyBenefits(data) && (
         <CardTip
           payment={{ amount: amountNumber, counterparty, memo, categoryId: categoryId ?? "", occurredAt }}

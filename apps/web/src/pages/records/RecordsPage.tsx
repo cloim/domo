@@ -9,6 +9,7 @@ import {
   isCheckCardPayment,
   type LedgerEntry,
   type MissedBenefit,
+  type NaverMatch,
   type NotifyExcludeReason,
   type Transaction,
   type TransactionKind,
@@ -19,7 +20,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useNavigate, useOutletContext, useSearchParams } from "react-router";
 import { TopBar } from "../../components/AppShell.tsx";
 import { MonthSwitch } from "../../components/MonthSwitch.tsx";
-import { TARGET_LABEL, useBenefitReport } from "../../lib/benefits.ts";
+import { comparisonReason, TARGET_LABEL, useBenefitReport } from "../../lib/benefits.ts";
 import { formatTime, formatWon, isWeekend, weekdayOf } from "../../lib/format.ts";
 import { useHousehold, useTransactions, useSuggestions, type HouseholdData, type Me } from "../../lib/queries.ts";
 import { useMedia, WIDE_EDITOR } from "../../lib/useMedia.ts";
@@ -80,7 +81,7 @@ export function RecordsPage() {
 
   const entries = useMemo(() => expandEntries(txs.data ?? [], range), [txs.data, range]);
   const totals = useMemo(() => summarizeEntries(entries, household.data ?? { categories: [], paymentMethods: [] }), [entries, household.data]);
-  const { report } = useBenefitReport(month);
+  const { report, links } = useBenefitReport(month);
   const missed = useMemo(() => new Map(report?.missed.map((m) => [m.transaction.id, m])), [report]);
   const day = params.get("day");
   const groups = useMemo(() => groupByDay(entries.filter((e) => e.transaction.kind === kind && (!day || e.occurredAt.slice(0, 10) === day))), [entries, kind, day]);
@@ -248,7 +249,7 @@ export function RecordsPage() {
                     </div>
                     <div className="day-body">
                       {g.entries.map((e) => (
-                        <EntryRow key={e.key} entry={e} data={data} missed={missed.get(e.transaction.id)} current={e.transaction.id === selectedId} flash={e.transaction.id === flashId} onOpen={() => openEntry(e.transaction.id)} />
+                        <EntryRow key={e.key} entry={e} data={data} points={links?.matched.get(e.transaction.id)} pending={links?.pending.has(e.transaction.id)} missed={missed.get(e.transaction.id)} current={e.transaction.id === selectedId} flash={e.transaction.id === flashId} onOpen={() => openEntry(e.transaction.id)} />
                       ))}
                       {g.entries.length > 1 && (
                         <div className="day-total num">
@@ -289,7 +290,7 @@ export function RecordsPage() {
   );
 }
 
-function EntryRow({ entry, data, missed, current, flash, onOpen }: { entry: LedgerEntry; data: HouseholdData; missed: MissedBenefit | undefined; current: boolean; flash: boolean; onOpen: () => void }) {
+function EntryRow({ entry, data, points, pending, missed, current, flash, onOpen }: { entry: LedgerEntry; points?: NaverMatch; pending?: boolean; data: HouseholdData; missed: MissedBenefit | undefined; current: boolean; flash: boolean; onOpen: () => void }) {
   const t = entry.transaction;
   const category = data.categories.find((c) => c.id === t.categoryId);
   const member = data.members.find((m) => m.id === t.memberId);
@@ -311,10 +312,17 @@ function EntryRow({ entry, data, missed, current, flash, onOpen }: { entry: Ledg
           <span className="sep" aria-hidden="true" />
           <span>{method ? method.name : formatTime(entry.occurredAt)}</span>
         </span>
+        {(!entry.installment || entry.installment.index === 1) && (
+          points ? <small className="entry-points num">네이버 적립 {formatWon(points.points)}원 연결</small>
+            : pending ? <small className="entry-points is-pending">네이버 적립 확인 중</small> : null
+        )}
         {missed && (
           <span className={`entry-missed num${missed.forTarget ? " is-target" : ""}`}>
             <BadgePercent size={14} aria-hidden="true" />
-            {missed.forTarget ? <span><s>{missed.better.name} 썼다면 +{formatWon(missed.gain)}원</s> <small>{TARGET_LABEL}</small></span> : <>{missed.better.name} 썼다면 +{formatWon(missed.gain)}원</>}
+            <span>
+              {missed.forTarget ? <><s>{missed.better.name} 썼다면 +{formatWon(missed.gain)}원</s> <small>{TARGET_LABEL}</small></> : <>{missed.better.name} 썼다면 +{formatWon(missed.gain)}원</>}
+              <small className="entry-reason">{comparisonReason(method?.name ?? "", missed.restriction, missed.rule)}</small>
+            </span>
           </span>
         )}
       </span>

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { benefitReport, categoryByName, cardBenefitsFromAi, cardBenefitsSchema, cardPerformance, emptyCardBenefits, pickPackage, recommendCards, type BenefitRule, type CardBenefits } from "./benefits.ts";
 import { generateId } from "./id.ts";
 import type { Category, PaymentMethod, Transaction } from "./ledger.ts";
+import { matchNaverPoints, naverStatement, type NaverStatement } from "./naver-points.ts";
 import { performanceByMethod } from "./stats.ts";
 
 const FOOD = "00000000-0000-4000-8000-000000000001";
@@ -163,6 +164,38 @@ describe("결제 전 카드 추천", () => {
 });
 
 describe("놓친 혜택", () => {
+  it("멤버십 적립 대상인지 모르는 결제는 한도와 결제 카드에 관계없이 추천과 합계에서 뺀다", () => {
+    const special = rule({ categoryIds: [], keywords: ["네이버페이"], note: "멤버십 적립 대상 상품만. 월 이용액 20만원까지", tiers: [{ minSpend: 0, value: 5, monthlyCap: 10_000 }] });
+    const base = rule({ all: true, categoryIds: [], excludeKeywords: ["네이버페이"], tiers: [{ minSpend: 0, value: 1, monthlyCap: null }] });
+    const other = rule({ all: true, categoryIds: [], note: "일상 패키지", tiers: [{ minSpend: 0, value: 0.5, monthlyCap: null }] });
+    const methods = [card("a", benefits({ rules: [special, base] })), card("b", benefits({ rules: [other] })), card("c", benefits())];
+    const prior = tx({ counterparty: "네이버페이", amount: 200_000, occurredAt: "2026-11-08T12:00" });
+    const purchase = tx({ counterparty: "네이버페이", amount: 160_778, memo: "패딩" });
+    const meal = tx({ paymentMethodId: "c", amount: 16_000 });
+    for (const history of [[], [prior]]) {
+      expect(recommend(methods, history, purchase)).toEqual([]);
+      for (const paymentMethodId of ["a", "b", "c"]) {
+        const report = benefitReport({ month: "2026-11", paymentMethods: methods, categories, transactions: [...history, { ...purchase, paymentMethodId }, meal] });
+        expect(report.missed.map((m) => m.transaction.id)).toEqual([meal.id]);
+        expect(report.missedTotal).toBe(160);
+      }
+    }
+    expect(recommend(methods, [], meal)[0]?.amount).toBe(160);
+  });
+
+  it("결제 당시 한도를 소진해 기본 적립만 받은 경우에도 소진된 혜택을 알려준다", () => {
+    const limited = rule({ name: "외식 10%", tiers: [{ minSpend: 0, value: 10, monthlyCap: 1_000 }] });
+    const base = rule({ all: true, tiers: [{ minSpend: 0, value: 1, monthlyCap: null }] });
+    const methods = [card("a", benefits({ rules: [base, limited] })), card("b", benefits({ rules: [rule({ tiers: [{ minSpend: 0, value: 2, monthlyCap: null }] })] }))];
+    const first = tx({ occurredAt: "2026-11-01T12:00" });
+    const later = tx();
+    const report = benefitReport({ month: "2026-11", paymentMethods: methods, categories, transactions: [later, first] });
+    const restriction = { ruleName: "외식 10%", reason: "cap" };
+    expect(report.missed).toHaveLength(1);
+    expect(report.missed[0]).toMatchObject({ transaction: later, received: 100, gain: 100, restriction });
+    expect(recommend(methods, [first], later).find((r) => r.method.id === "a")?.restriction).toEqual(restriction);
+  });
+
   it("다른 카드의 남은 한도 안에서 차이가 큰 결제부터 센다", () => {
     const methods = [
       card("a", benefits({ rules: [rule({ all: true, categoryIds: [], tiers: [{ minSpend: 0, value: 1, monthlyCap: null }] })] })),
@@ -274,5 +307,61 @@ describe("혜택 형식", () => {
     expect(result.packages.map((p) => p.name)).toEqual(["일상팩", "온라인팩"]);
     expect(["일상팩", "온라인팩"].map((n) => pickPackage(result, n).rules.map((r) => r.name))).toEqual([["카페", "편의점", "기본"], ["네이버", "기본"]]);
     expect(cardBenefitsFromAi({ rules: [one("카페", "일상팩"), one("기본", null)] }, categories, generateId)!.packages).toEqual([]);
+  });
+});
+
+describe("네이버 현대카드 매입 연결", () => {
+  const base = rule({ kind: "point", name: "기본", all: true, excludeKeywords: ["네이버페이"], tiers: [{ minSpend: 0, value: 1, monthlyCap: null }] });
+  const bonus = rule({ name: "네이버", kind: "point", categoryIds: [], keywords: ["네이버페이"], note: "멤버십 적립 대상 상품만", tiers: [{ minSpend: 0, value: 5, monthlyCap: 10000 }] });
+  const method = card("a", benefits({ rules: [bonus, base] }), { name: "네이버현대", holderMemberId: "me" });
+  const pay = (date: string, amount: number) => tx({ counterparty: "네이버페이", occurredAt: date + "T12:00", amount });
+  const row = (date: string, points: number, store = "네이버파이낸셜주식회사") => ({ date, points, store });
+  const dec = (...items: NaverStatement["items"]) => ({ month: "2026-12", items, expected: items.reduce((s, i) => s + i.points, 0) });
+  const match = (ts: Transaction[], reports: NaverStatement[], m = method) => matchNaverPoints(m, "me", reports, ts, categories, "2026-12");
+
+  it("매입 합계, 날짜, 월이 유효해야 한다", () => {
+    const statement = dec(row("2026-12-22", 1575));
+    expect(naverStatement.safeParse(statement).success).toBe(true);
+    expect(naverStatement.safeParse({ ...statement, expected: 0 }).success).toBe(false);
+    expect(naverStatement.safeParse(dec(row("2026-12-32", 1575))).success).toBe(false);
+    expect(naverStatement.safeParse(dec(row("2027-01-01", 1575))).success).toBe(false);
+  });
+
+  it("1%와 5% 금액을 각 규칙에 넣고 미매입은 한도와 놓친 혜택에서 뺀다", () => {
+    const transactions = [pay("2026-12-06", 119000), pay("2026-12-07", 14400), pay("2026-12-08", 82710), pay("2026-12-21", 31500), pay("2026-12-29", 160778)];
+    const statement = dec(row("2026-12-07", 1190), row("2026-12-08", 720), row("2026-12-09", 4135), row("2026-12-22", 1575));
+    const naver = match(transactions, [statement]);
+    expect(naver.matched.size).toBe(4);
+    expect(naver.pending).toEqual(new Set([transactions[4]!.id]));
+    const other = card("b", benefits({ rules: [rule({ all: true, tiers: [{ minSpend: 0, value: 2, monthlyCap: null }] })] }));
+    const report = benefitReport({ paymentMethods: [method, other], month: "2026-12", transactions, categories, naver });
+    expect(report.received).toBe(7620);
+    expect(report.cards[0]!.rules.map((r) => r.received)).toEqual([6430, 1190]);
+    expect(report.missed.map((v) => [v.transaction.id, v.gain])).toEqual([[transactions[0]!.id, 1190]]);
+    expect(match(transactions, [dec(...statement.items, row("2026-12-30", 1607))]).pending.size).toBe(0);
+  });
+
+  it("중복 승인, 중복 매입, 취소, 부분 적립, 다른 상호, 승인 전과 4일 이후는 보류한다", () => {
+    const t = pay("2026-12-06", 119000);
+    const r = row("2026-12-07", 1190);
+    expect(match([t, { ...t, id: "b" }], [dec(r)]).matched.size).toBe(0);
+    for (const statement of [dec(r, r), dec(r, row("2026-12-08", -1190)), dec(row(r.date, 200)), dec(row(r.date, 1190, "다른 가게")), dec(row("2026-12-05", 1190)), dec(row("2026-12-10", 1190))]) {
+      expect(match([t], [statement]).matched.size).toBe(0);
+    }
+    expect(match([t], [dec(r)], { ...method, holderMemberId: "family" }).matched.size).toBe(0);
+    expect(match([{ ...t, memberId: "family" }], [dec(r)], { ...method, holderMemberId: null }).matched.size).toBe(0);
+    expect(match([{ ...t, paymentMethodId: "another" }], [dec(r)]).matched.size).toBe(0);
+    expect(match([{ ...t, amount: 95000 }], [dec(r)]).matched.size).toBe(0);
+    expect(match([{ ...t, kind: "income" }], [dec(r)]).matched.size).toBe(0);
+    expect(match([{ ...t, categoryId: BILL }], [dec(r)]).matched.size).toBe(0);
+  });
+
+  it("다음 달 매입 및 경계일의 중복을 함께 확인한다", () => {
+    const t = pay("2026-12-31", 10000);
+    const january = { month: "2027-01", items: [row("2027-01-03", 500)], expected: 500 };
+    expect(match([t], [january]).matched.get(t.id)?.points).toBe(500);
+    expect(match([t, pay("2027-01-02", 10000)], [january]).matched.size).toBe(0);
+    expect(match([t], [dec(row("2026-12-31", 100)), january]).matched.size).toBe(0);
+    expect(match([pay("2026-12-28", 10000)], [january]).pending.size).toBe(0);
   });
 });
